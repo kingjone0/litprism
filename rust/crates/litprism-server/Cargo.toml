@@ -6,12 +6,13 @@ rust-version.workspace = true
 description = "LitPrism Axum HTTP/SSE server and token-guarded local API"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 litprism-core = { path = "../litprism-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

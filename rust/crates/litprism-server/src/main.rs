@@ -3,7 +3,9 @@
 //! Prints `LITPRISM_READY {"port":...,"token":...,"pid":...}` to stdout when bound.
 
 use litprism_core::{load_config, KnowledgeBase, Roots};
-use litprism_server::{build_router, generate_token, ServerState};
+use litprism_server::{
+    backup_routes::BackupCoordinator, build_router, generate_token, ServerState,
+};
 use serde_json::json;
 use std::{
     net::TcpListener,
@@ -68,6 +70,7 @@ async fn main() {
         static_dir,
         token: if no_token { None } else { Some(token.clone()) },
         on_ready_signal: None,
+        backup: Arc::new(BackupCoordinator::new()),
     };
 
     let router = build_router(state);

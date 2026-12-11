@@ -55,7 +55,7 @@ impl Default for AppConfig {
         Self {
             name: "文献棱镜 LitPrism".to_string(),
             data_dir: "./data".to_string(),
-            version: "1.0.0".to_string(),
+            version: String::new(),
         }
     }
 }

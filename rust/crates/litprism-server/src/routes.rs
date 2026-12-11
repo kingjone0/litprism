@@ -91,7 +91,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/api/relations", get(list_relations))
         .route("/api/graph", get(list_graph))
         .route("/api/concepts", get(list_concepts))
-        .route("/api/backups/status", get(backup_status))
+        .merge(crate::backup_routes::routes())
         .with_state(state)
 }
 
@@ -815,19 +815,4 @@ async fn list_concepts(
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => kb_err(e),
     }
-}
-
-async fn backup_status(State(state): State<ServerState>) -> Json<JsonValue> {
-    let data_dir = state
-        .kb
-        .db_path()
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    Json(json!({
-        "data_dir": data_dir,
-        "pending_directory": null,
-        "requires_restart": false,
-        "credentials_note": "密钥不随备份迁移，恢复后请重新配置。",
-    }))
 }

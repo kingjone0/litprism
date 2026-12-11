@@ -143,6 +143,12 @@ impl KnowledgeBase {
         Ok(())
     }
 
+    /// Execute a closure while holding the KnowledgeBase connection lock (for consistent N08 backups).
+    pub fn with_connection<T, E>(&self, f: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, E> {
+        let con = self.con.lock().unwrap();
+        f(&con)
+    }
+
     pub fn stats(&self) -> Result<JsonValue, KbError> {
         let con = self.con.lock().unwrap();
         let total: i64 = con.query_row(

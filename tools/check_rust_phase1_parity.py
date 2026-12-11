@@ -421,6 +421,24 @@ const { chromium } = require('playwright');
     }
   }
 
+  // Open Settings -> Backup & Restore panel and verify backup-ui.js renders cleanly
+  const settingsBtn = page.locator('[data-view="settings"]').first();
+  let backupUiRendered = false;
+  if (await settingsBtn.count()) {
+    await settingsBtn.click();
+    await page.waitForTimeout(250);
+    const backupTab = page.locator('[data-sec="backup"], [data-settings="backup"], button:has-text("备份")').first();
+    if (await backupTab.count()) {
+      await backupTab.click();
+      await page.waitForSelector('#backupExport', { timeout: 5000 });
+      backupUiRendered = (await page.locator('#backupExport').count()) > 0
+        && (await page.locator('#backupMigrate').count()) > 0
+        && (await page.locator('#backupActivate').count()) > 0;
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+  }
+
   // Verify 4 themes switch cleanly
   const themesOk = [];
   for (const tid of ['paper', 'paper-dark', 'minimal', 'glass']) {
@@ -434,6 +452,7 @@ const { chromium } = require('playwright');
     hasTransformer,
     paperDetailChars: paperText.length,
     visitedViews,
+    backupUiRendered,
     themesOk,
     consoleErrors,
     pageErrors,
@@ -451,6 +470,7 @@ const { chromium } = require('playwright');
     summary = json.loads(res.stdout.strip().splitlines()[-1])
     assert summary["hasTransformer"], f"Library did not render seeded paper: {summary}"
     assert summary["paperDetailChars"] > 50, f"Paper detail empty: {summary}"
+    assert summary["backupUiRendered"], f"Backup UI did not render: {summary}"
     assert summary["themesOk"] == ["paper", "paper-dark", "minimal", "glass"], f"Theme switch failed: {summary}"
     assert not summary["badResponses"], f"HTTP 4xx/5xx: {summary['badResponses']} | console={summary['consoleErrors']}"
     assert not summary["consoleErrors"], f"Console errors: {summary['consoleErrors']}"
@@ -502,6 +522,189 @@ def check_desktop_shell_gpu_default_and_quit(desktop_exe: Path) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def http_raw(url: str, *, method: str = "GET", token: str | None = None, body: bytes | None = None, content_type: str | None = None):
+    headers = {}
+    if token:
+        headers["X-LitPrism-Token"] = token
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with NO_PROXY_OPENER.open(req, timeout=20) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), dict(exc.headers)
+
+
+def check_n08_backup_interop(server_exe: Path) -> dict:
+    """Bidirectional N08 zip interop:
+    A) Rust HTTP export -> Python inspect_backup & restore_backup
+    B) Python create_backup -> Rust multipart inspect -> restore -> activate -> 409 guard -> cancel -> migrate
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="litprism-rs-n08-"))
+    try:
+        home = tmp / "home"
+        (home / "config").mkdir(parents=True)
+        data_dir = home / "data"
+        data_dir.mkdir(parents=True)
+
+        cfg = py_config.Config()
+        cfg.app.data_dir = str(data_dir)
+        cfg.config_path = home / "config/config.yaml"
+        import yaml
+        cfg.config_path.write_text(
+            yaml.safe_dump(py_config.config_to_dict(cfg), allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        cfg.ensure_dirs()
+        kb = py_db.KnowledgeBase(cfg, db_path=data_dir / "litprism.db")
+        p1 = kb.add_paper(
+            paper_id="p_n08_001",
+            title="N08 Interop Paper",
+            authors=["Alice", "Bob"],
+            year=2026,
+            verify_status="verified",
+            verify_level="verified",
+            material_level="fulltext",
+        )
+        kb.add_chunks(
+            p1,
+            [{"id": "c_n08_1", "page": 1, "section": "1 Intro", "section_role": "引言",
+              "text": "Consistent portable snapshot content for N08 interop verification."}],
+            level="fulltext",
+        )
+        py_ann.add(kb, p1, quote="Consistent portable snapshot content", note="互认标注", chunk_id="c_n08_1", page=1)
+        (cfg.notes_path / "interop-note.md").write_text("rust-python backup interop", encoding="utf-8")
+        (data_dir / "papers").mkdir(exist_ok=True)
+        (data_dir / "papers" / "managed.pdf").write_bytes(b"%PDF-1.4 managed interop sample")
+        (data_dir / "skills").mkdir(exist_ok=True)
+        (data_dir / "skills" / "demo.yaml").write_text("name: demo\n", encoding="utf-8")
+        # Deliberately fake local secrets that MUST NEVER leak into backup archives
+        (data_dir / "secrets.json").write_text("FAKE_SECRET_DO_NOT_EXPORT", encoding="utf-8")
+        (data_dir / ".secrets.key").write_text("FAKE_MASTER_KEY_DO_NOT_EXPORT", encoding="utf-8")
+
+        # Export baseline zip from Python
+        py_zip = tmp / "py_export.zip"
+        py_manifest = py_backup.create_backup(kb, cfg, py_zip, include_originals=True)
+        kb.close()
+
+        # Start Rust server on the exact same home
+        proc, hs = start_rust_server(server_exe, home)
+        base = f"http://127.0.0.1:{hs['port']}"
+        tok = hs["token"]
+        try:
+            # --- Direction A: Rust HTTP export -> Python inspect & restore ---
+            st, rs_zip_bytes, hdrs = http_raw(
+                f"{base}/api/backups/export",
+                method="POST",
+                token=tok,
+                body=json.dumps({"include_originals": True}).encode("utf-8"),
+                content_type="application/json",
+            )
+            assert st == 200, f"Rust export failed ({st}): {rs_zip_bytes[:300]}"
+            assert rs_zip_bytes.startswith(b"PK")
+            rs_zip = tmp / "rs_export.zip"
+            rs_zip.write_bytes(rs_zip_bytes)
+
+            # Python's strict validator MUST accept Rust's archive & compute identical content_hash!
+            py_inspected_rs = py_backup.inspect_backup(rs_zip)
+            assert py_inspected_rs["content_hash"] == py_manifest["content_hash"], (
+                f"Logical content_hash diverged!\nPY={py_manifest['content_hash']}\nRS={py_inspected_rs['content_hash']}"
+            )
+            assert b"DO_NOT_EXPORT" not in rs_zip_bytes
+
+            py_restored_dir = tmp / "py_restored_from_rs"
+            py_res = py_backup.restore_backup(rs_zip, py_restored_dir, current_root=data_dir)
+            py_restored_cfg = py_config.load_config(py_res["config_path"])
+            py_restored_kb = py_db.KnowledgeBase(py_restored_cfg)
+            try:
+                assert py_restored_kb.get_paper(p1)["title"] == "N08 Interop Paper"
+                assert (py_restored_dir / "papers" / "managed.pdf").read_bytes().startswith(b"%PDF-1.4")
+                assert (py_restored_dir / "notes" / "interop-note.md").read_text(encoding="utf-8") == "rust-python backup interop"
+            finally:
+                py_restored_kb.close()
+
+            # --- Direction B: Python zip -> Rust multipart inspect -> restore -> activate -> 409 -> cancel -> migrate ---
+            boundary = "----LitPrismInteropBoundary"
+            mp_body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="py_export.zip"\r\n'
+                f"Content-Type: application/zip\r\n\r\n"
+            ).encode("utf-8") + py_zip.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+            st, raw_insp, _ = http_raw(
+                f"{base}/api/backups/inspect",
+                method="POST",
+                token=tok,
+                body=mp_body,
+                content_type=f"multipart/form-data; boundary={boundary}",
+            )
+            assert st == 200, f"Rust inspect of Python zip failed ({st}): {raw_insp.decode('utf-8', 'replace')}"
+            insp_data = json.loads(raw_insp.decode("utf-8"))
+            assert insp_data["manifest"]["content_hash"] == py_manifest["content_hash"]
+
+            rs_restored_dir = tmp / "rs_restored_from_py"
+            st, rest_data = http_json(
+                f"{base}/api/backups/restore",
+                method="POST",
+                token=tok,
+                body={"token": insp_data["token"], "target": str(rs_restored_dir)},
+            )
+            assert st == 200, f"Rust restore failed ({st}): {rest_data}"
+            assert (rs_restored_dir / ".litprism-restored.json").is_file()
+
+            cfg_before = cfg.config_path.read_bytes()
+            st, act_data = http_json(
+                f"{base}/api/backups/activate",
+                method="POST",
+                token=tok,
+                body={"target": str(rs_restored_dir)},
+            )
+            assert st == 200 and act_data["requires_restart"] is True
+
+            # Mutation MUST be blocked with 409 while reads remain 200
+            st, _ = http_json(f"{base}/api/conversations", method="POST", token=tok, body={"title": "blocked"})
+            assert st == 409, f"Expected 409 during pending switch, got {st}"
+            st, _ = http_json(f"{base}/api/papers", token=tok)
+            assert st == 200
+
+            # Cancel switch restores exact config bytes and unblocks mutations
+            st, cancel_data = http_json(f"{base}/api/backups/cancel-switch", method="POST", token=tok)
+            assert st == 200 and cancel_data["requires_restart"] is False
+            assert cfg.config_path.read_bytes() == cfg_before
+            st, _ = http_json(f"{base}/api/conversations", method="POST", token=tok, body={"title": "allowed"})
+            assert st == 200
+
+            # Migrate via Rust HTTP -> openable by Python
+            mig_dir = tmp / "rs_migrated"
+            st, mig_data = http_json(
+                f"{base}/api/backups/migrate",
+                method="POST",
+                token=tok,
+                body={"target": str(mig_dir)},
+            )
+            assert st == 200, f"Rust migrate failed ({st}): {mig_data}"
+            mig_cfg = py_config.load_config(mig_data["config_path"])
+            mig_kb = py_db.KnowledgeBase(mig_cfg)
+            try:
+                assert mig_kb.get_paper(p1)["title"] == "N08 Interop Paper"
+            finally:
+                mig_kb.close()
+
+            return {
+                "content_hash_exact_match": True,
+                "rust_export_to_python_restore": "ok",
+                "python_export_to_rust_restore": "ok",
+                "switch_409_and_cancel": "ok",
+                "rust_migrate_to_python_open": "ok",
+            }
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     profile = "release" if "--release" in sys.argv else "debug"
     server_exe = ROOT / "rust/target" / profile / "litprism-server.exe"
@@ -513,6 +716,7 @@ def main() -> int:
         "profile": profile,
         "schema_parity": check_schema_parity(server_exe),
         "api_dpapi_ui_parity": check_api_dpapi_and_ui_parity(server_exe),
+        "n08_backup_interop": check_n08_backup_interop(server_exe),
         "desktop_shell": check_desktop_shell_gpu_default_and_quit(desktop_exe),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

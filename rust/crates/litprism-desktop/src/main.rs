@@ -12,7 +12,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use litprism_core::{load_config, KnowledgeBase, Roots};
-use litprism_server::{generate_token, serve, ServerState};
+use litprism_server::{backup_routes::BackupCoordinator, generate_token, serve, ServerState};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -177,6 +177,7 @@ fn main() {
                 static_dir,
                 token: Some(token.clone()),
                 on_ready_signal: Some(on_ready),
+                backup: Arc::new(BackupCoordinator::new()),
             };
 
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();

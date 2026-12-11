@@ -1,3 +1,4 @@
+pub mod backup_routes;
 pub mod routes;
 
 use axum::{
@@ -8,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json, Router,
 };
+use backup_routes::BackupCoordinator;
 use litprism_core::{Config, KnowledgeBase, Roots};
 use serde_json::json;
 use std::{
@@ -23,6 +25,7 @@ pub struct ServerState {
     pub static_dir: PathBuf,
     pub token: Option<String>,
     pub on_ready_signal: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub backup: Arc<BackupCoordinator>,
 }
 
 async fn token_guard(
@@ -72,7 +75,12 @@ pub fn content_type_for(path: &std::path::Path) -> &'static str {
 }
 
 pub fn build_router(state: ServerState) -> Router {
-    routes::router(state.clone()).layer(middleware::from_fn_with_state(state, token_guard))
+    routes::router(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            backup_routes::data_switch_guard,
+        ))
+        .layer(middleware::from_fn_with_state(state, token_guard))
 }
 
 pub async fn serve(
@@ -129,6 +137,7 @@ mod tests {
             static_dir,
             token: Some(token.clone()),
             on_ready_signal: None,
+            backup: Arc::new(BackupCoordinator::new()),
         };
         (tmp, build_router(state), token)
     }
@@ -202,5 +211,198 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body={bad_body}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_backup_export_inspect_restore_activate_409_and_cancel() {
+        let (tmp, app, token) = make_app();
+        let cfg_path = tmp.path().join("config/config.yaml");
+        let cfg_before = std::fs::read(&cfg_path).unwrap();
+
+        // 1) Export zip via HTTP
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/export")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(r#"{"include_originals":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let zip_bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(zip_bytes.starts_with(b"PK"));
+
+        // 2) Non-bool include_originals rejected 400
+        let bad_exp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/export")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(r#"{"include_originals":"yes"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_exp.status(), StatusCode::BAD_REQUEST);
+
+        // 3) Upload zip to /api/backups/inspect via multipart/form-data
+        let boundary = "----LitPrismRustTestBoundary";
+        let mut mp = Vec::new();
+        mp.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"backup.zip\"\r\nContent-Type: application/zip\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp.extend_from_slice(&zip_bytes);
+        mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let inspect_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/inspect")
+                    .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(mp))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inspect_resp.status(), StatusCode::OK);
+        let inspect_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(inspect_resp.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let preview_token = inspect_json["token"].as_str().unwrap().to_string();
+
+        // 4) Restore to new target dir
+        let target = tmp.path().join("api-restored");
+        let restore_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/restore")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(
+                        serde_json::to_string(&json!({
+                            "token": preview_token,
+                            "target": target.to_string_lossy(),
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(restore_resp.status(), StatusCode::OK);
+
+        // 5) Activate -> blocks mutations with 409 while reads remain 200
+        let act_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/activate")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "target": target.to_string_lossy() }))
+                            .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(act_resp.status(), StatusCode::OK);
+
+        let blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/conversations")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(r#"{"title":"blocked"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+
+        let read_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/papers")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_ok.status(), StatusCode::OK);
+
+        // 6) Cancel switch -> restores original config bytes and unblocks mutations
+        let cancel_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/backups/cancel-switch")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancel_resp.status(), StatusCode::OK);
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), cfg_before);
+
+        let unblocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/conversations")
+                    .header("Content-Type", "application/json")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::from(r#"{"title":"allowed"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unblocked.status(), StatusCode::OK);
+
+        // 7) Discard unknown preview token is idempotent 200
+        let del_resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/backups/previews/nonexistent")
+                    .header("X-LitPrism-Token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
     }
 }
