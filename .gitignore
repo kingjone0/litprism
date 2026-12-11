@@ -57,6 +57,7 @@ packaging/installer/
 packaging/shots/
 packaging/dist/
 packaging/build/
+rust/target/
 
 # ---- 编辑器 / 系统 ----
 .idea/

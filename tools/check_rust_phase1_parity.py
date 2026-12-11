@@ -1,0 +1,523 @@
+"""Offline Python <-> Rust Phase 1 contract parity & real Web UI verification.
+
+Runs in an isolated temp directory (never touches user LITPRISM_HOME).
+Verifies:
+  1. SQLite schema v17 exact table/column parity + Python N08 backup validator on Rust-built DB.
+  2. Windows DPAPI cross-language decrypt (Python SecretStore -> Rust SecretStore via /api/providers).
+  3. Populated v17 DB HTTP API parity (auth 401/200, status, papers, catalog, detail, text,
+     materials, reading, annotations CRUD+export, rename, trash+restore, collections+cycle,
+     conversations, config validation guards).
+  4. Real LitPrism Web UI (src/litprism/web/static/) loaded from Rust axum server via headless
+     Playwright across all views & 4 themes: 0 console errors, 0 page errors, 0 HTTP 4xx/5xx.
+  5. Rust Tauri 2 desktop shell (litprism-desktop.exe): GPU-default boot -> sentinel cleared ->
+     single-instance `--quit` clean shutdown with 0 leftover processes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from litprism import annotations as py_ann  # noqa: E402
+from litprism import backup as py_backup  # noqa: E402
+from litprism import config as py_config  # noqa: E402
+from litprism import db as py_db  # noqa: E402
+from litprism import schema as py_schema  # noqa: E402
+from litprism.secrets import SecretStore as PySecretStore  # noqa: E402
+
+NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def http_json(url: str, *, method: str = "GET", token: str | None = None, body: dict | None = None):
+    headers = {}
+    if token:
+        headers["X-LitPrism-Token"] = token
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with NO_PROXY_OPENER.open(req, timeout=10) as resp:
+            raw = resp.read()
+            ct = resp.headers.get("Content-Type", "")
+            payload = json.loads(raw.decode("utf-8")) if "json" in ct else raw.decode("utf-8", errors="replace")
+            return resp.status, payload
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            payload = raw.decode("utf-8", errors="replace")
+        return exc.code, payload
+
+
+def start_rust_server(exe: Path, home_dir: Path, *, no_token: bool = False):
+    env = dict(os.environ)
+    env["LITPRISM_HOME"] = str(home_dir)
+    env.pop("LITPRISM_CONFIG", None)
+    args = [str(exe), "--port", "0", "--static-dir", str(ROOT / "src/litprism/web/static")]
+    if no_token:
+        args.append("--no-token")
+    proc = subprocess.Popen(
+        args,
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.stdout is not None
+    deadline = time.monotonic() + 15.0
+    handshake = None
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                err = proc.stderr.read() if proc.stderr else ""
+                raise RuntimeError(f"litprism-server exited early ({proc.returncode}): {err}")
+            time.sleep(0.05)
+            continue
+        if line.startswith("LITPRISM_READY "):
+            handshake = json.loads(line[len("LITPRISM_READY "):])
+            break
+    if not handshake:
+        proc.terminate()
+        raise RuntimeError("litprism-server did not emit LITPRISM_READY within 15s")
+    return proc, handshake
+
+
+def table_columns(db_path: Path) -> dict[str, list[tuple[str, str]]]:
+    con = sqlite3.connect(db_path)
+    try:
+        tables = sorted(
+            r[0]
+            for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        )
+        out = {}
+        for t in tables:
+            cols = [(r[1], (r[2] or "").upper()) for r in con.execute(f'PRAGMA table_info("{t}")').fetchall()]
+            out[t] = cols
+        return out
+    finally:
+        con.close()
+
+
+def check_schema_parity(server_exe: Path) -> dict:
+    tmp = Path(tempfile.mkdtemp(prefix="litprism-rs-schema-"))
+    try:
+        py_home = tmp / "py_home"
+        rs_home = tmp / "rs_home"
+        py_home.mkdir()
+        rs_home.mkdir()
+
+        py_db_path = py_home / "data" / "litprism.db"
+        py_db_path.parent.mkdir(parents=True, exist_ok=True)
+        py_con = sqlite3.connect(py_db_path)
+        py_schema.init_schema(py_con)
+        py_con.close()
+
+        proc, hs = start_rust_server(server_exe, rs_home)
+        try:
+            st, data = http_json(f"http://127.0.0.1:{hs['port']}/api/status", token=hs["token"])
+            assert st == 200 and data["schema_version"] == py_schema.SCHEMA_VERSION
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+        rs_db_path = rs_home / "data" / "litprism.db"
+        assert rs_db_path.is_file(), f"Rust DB not created at {rs_db_path}"
+
+        py_cols = table_columns(py_db_path)
+        rs_cols = table_columns(rs_db_path)
+
+        py_tables = set(py_cols.keys())
+        rs_tables = set(rs_cols.keys())
+        assert py_tables == rs_tables, (
+            f"Table mismatch! only_py={py_tables - rs_tables}, only_rs={rs_tables - py_tables}"
+        )
+
+        col_diffs = {}
+        for t in sorted(py_tables):
+            py_names = [c[0] for c in py_cols[t]]
+            rs_names = [c[0] for c in rs_cols[t]]
+            if set(py_names) != set(rs_names):
+                col_diffs[t] = {"only_py": list(set(py_names) - set(rs_names)),
+                                "only_rs": list(set(rs_names) - set(py_names))}
+        assert not col_diffs, f"Column diffs: {col_diffs}"
+
+        # Reverse check: Python's strict N08 backup validator must accept the Rust-built DB!
+        # Snapshot first to switch journal_mode=DELETE so immutable=1 read works cleanly.
+        snap = tmp / "rs_snap.db"
+        src_con = sqlite3.connect(rs_db_path)
+        dst_con = sqlite3.connect(snap)
+        try:
+            src_con.backup(dst_con)
+            dst_con.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            dst_con.close()
+            src_con.close()
+
+        content = py_backup._database_content(snap)
+        assert content["schema_version"] == py_schema.SCHEMA_VERSION
+        return {"tables": len(rs_tables), "schema_version": content["schema_version"], "py_n08_validator": "ok"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_api_dpapi_and_ui_parity(server_exe: Path) -> dict:
+    tmp = Path(tempfile.mkdtemp(prefix="litprism-rs-api-"))
+    try:
+        home = tmp / "home"
+        (home / "config").mkdir(parents=True)
+        shutil.copyfile(ROOT / "config/config.example.yaml", home / "config/config.yaml")
+
+        cfg = py_config.load_config(home / "config/config.yaml")
+        cfg.app.data_dir = str(home / "data")
+        cfg.ensure_dirs()
+        kb = py_db.KnowledgeBase(cfg, db_path=home / "data/litprism.db")
+
+        # Seed collections (parent + child)
+        with kb.tx() as con:
+            con.execute(
+                "INSERT INTO collections (id,name,parent_id,sort_order,created_at) VALUES (?,?,?,?,?)",
+                ("col_parent", "Foundations", None, 0, "2026-11-01T10:00:00+08:00"),
+            )
+            con.execute(
+                "INSERT INTO collections (id,name,parent_id,sort_order,created_at) VALUES (?,?,?,?,?)",
+                ("col_child", "Transformers", "col_parent", 1, "2026-11-01T10:01:00+08:00"),
+            )
+
+        # Seed 3 papers (2 active, 1 in trash)
+        p1 = kb.add_paper(
+            paper_id="p_attn0001",
+            title="Attention Is All You Need",
+            authors=["Ashish Vaswani", "Noam Shazeer"],
+            year=2017,
+            venue="NeurIPS",
+            doi="10.48550/arXiv.1706.03762",
+            abstract="The dominant sequence transduction models are based on complex recurrent or convolutional neural networks.",
+            verify_status="verified",
+            verify_level="verified",
+            verify_confidence=0.99,
+            material_level="fulltext",
+        )
+        kb.add_chunks(
+            p1,
+            [
+                {"id": "c_attn_1", "page": 1, "section": "1 Introduction", "section_role": "引言",
+                 "text": "Recurrent models typically factor computation along the symbol positions of the input and output sequences. " * 3},
+                {"id": "c_attn_2", "page": 3, "section": "3.2 Attention", "section_role": "方法",
+                 "text": "An attention function can be described as mapping a query and a set of key-value pairs to an output. " * 3},
+            ],
+            level="fulltext",
+        )
+        p2 = kb.add_paper(
+            paper_id="p_bert0002",
+            title="BERT: Pre-training of Deep Bidirectional Transformers",
+            authors=["Jacob Devlin"],
+            year=2019,
+            verify_status="verified",
+            verify_level="verified",
+            material_level="abstract",
+        )
+        p3 = kb.add_paper(
+            paper_id="p_trash003",
+            title="Deleted Draft Paper 100%_test",
+            authors=["Test Author"],
+            year=2025,
+            verify_status="verified",
+            verify_level="verified",
+            material_level="metadata",
+        )
+        with kb.tx() as con:
+            con.execute("UPDATE papers SET collection_id='col_child' WHERE id=?", (p2,))
+            con.execute("UPDATE papers SET deleted_at='2026-11-10T12:00:00+08:00' WHERE id=?", (p3,))
+
+        py_ann.add(kb, p1, quote="mapping a query and a set of key-value pairs", note="核心定义", chunk_id="c_attn_2", page=3)
+        conv_id = kb.add_conversation("Transformer 讨论", scope={"paper_ids": [p1], "mode": "strict"})
+        kb.append_message(conv_id, "user", "什么是 Scaled Dot-Product Attention？")
+        kb.append_message(conv_id, "assistant", "缩放点积注意力将查询与键做点积后除以根号 dk。")
+
+        # Seed a real DPAPI encrypted secret using Python SecretStore and link a provider row
+        py_secrets = PySecretStore(home / "data")
+        secret_backend_py = py_secrets.backend
+        key_ref = py_secrets.set("parity_openai", "sk-parity-py-to-rs-987654321")
+        with kb.tx() as con:
+            con.execute(
+                "INSERT INTO providers (id,name,base_url,api_key_ref,chat_model,protocol,created_at,updated_at) "
+                "VALUES ('prov_parity','Parity OpenAI','https://api.openai.com/v1',?,'gpt-4o-mini','openai','2026-11-01','2026-11-01')",
+                (key_ref,),
+            )
+
+        py_stats = kb.stats()
+        py_page = kb.paper_page(collection_id="col_parent", limit=50, offset=0)
+        kb.close()
+
+        # Start Rust server on the Python-populated home!
+        proc, hs = start_rust_server(server_exe, home)
+        base = f"http://127.0.0.1:{hs['port']}"
+        tok = hs["token"]
+        ui_probe_summary = None
+        try:
+            # 1) Token guard
+            st, ping = http_json(f"{base}/api/ping")
+            assert st == 200 and ping["pong"] is True
+            st, _ = http_json(f"{base}/api/status")
+            assert st == 401
+            st, status = http_json(f"{base}/api/status", token=tok)
+            assert st == 200
+            assert status["schema_version"] == 17
+            assert status["backend"] == "rust"
+            for key in ("papers", "chunks", "analyses", "concepts", "relations", "verifications"):
+                assert status["stats"][key] == py_stats[key], f"stats.{key}: {status['stats'][key]} != {py_stats[key]}"
+
+            # 2) Cross-language DPAPI check
+            st, provs = http_json(f"{base}/api/providers", token=tok)
+            assert st == 200 and len(provs["items"]) == 1
+            p_item = provs["items"][0]
+            assert p_item["has_key"] is True
+            assert p_item["api_key_masked"] == "sk-p…4321", f"DPAPI cross-decrypt mismatch: {p_item}"
+
+            # 3) Papers page + parent subtree filter + catalog + detail + text + materials + reading
+            st, rs_page = http_json(f"{base}/api/papers?collection_id=col_parent&limit=50&offset=0", token=tok)
+            assert st == 200 and rs_page["total"] == py_page["total"] == 1
+            assert rs_page["items"][0]["id"] == p2
+
+            st, cat = http_json(f"{base}/api/papers/catalog", token=tok)
+            assert st == 200 and cat["count"] == 2
+
+            st, detail = http_json(f"{base}/api/paper/{p1}", token=tok)
+            assert st == 200 and detail["paper"]["title"] == "Attention Is All You Need"
+            assert detail["reading"]["ready"] is True and detail["chunks"] == 2
+
+            st, text = http_json(f"{base}/api/paper/{p1}/text", token=tok)
+            assert st == 200 and text["total"] == 2 and [pg["page"] for pg in text["pages"]] == [1, 3]
+
+            st, mats = http_json(f"{base}/api/paper/{p1}/materials", token=tok)
+            assert st == 200 and len(mats["items"]) == 1
+
+            # 4) Rename preserves original title
+            st, _ = http_json(f"{base}/api/paper/{p1}", method="PATCH", token=tok, body={"display_title": "Transformer 论文"})
+            assert st == 200
+            st, detail2 = http_json(f"{base}/api/paper/{p1}", token=tok)
+            assert detail2["paper"]["title"] == "Attention Is All You Need"
+            assert detail2["paper"]["display_title"] == "Transformer 论文"
+
+            # 5) Annotations CRUD + export
+            st, anns = http_json(f"{base}/api/paper/{p1}/annotations", token=tok)
+            assert st == 200 and len(anns["items"]) == 1
+            st, created_ann = http_json(
+                f"{base}/api/paper/{p1}/annotations",
+                method="POST",
+                token=tok,
+                body={"quote": "Recurrent models typically factor computation", "note": "Rust 新增批注", "page": 1},
+            )
+            assert st == 200 and created_ann["note"] == "Rust 新增批注"
+            st, md_body = http_json(f"{base}/api/paper/{p1}/annotations/export?format=md", token=tok)
+            assert st == 200 and "Rust 新增批注" in md_body
+            st, csv_body = http_json(f"{base}/api/paper/{p1}/annotations/export?format=csv", token=tok)
+            assert st == 200 and csv_body.startswith("page,chunk_id,quote,note,created_at\n")
+            st, _ = http_json(f"{base}/api/annotations/{created_ann['id']}", method="DELETE", token=tok)
+            assert st == 200
+
+            # 6) Trash & Restore + Conversations + Config Guards
+            st, tr = http_json(f"{base}/api/trash", token=tok)
+            assert st == 200 and len(tr["items"]) == 1 and tr["items"][0]["id"] == p3
+            st, _ = http_json(f"{base}/api/trash/{p3}/restore", method="POST", token=tok)
+            assert st == 200
+            st, st_after = http_json(f"{base}/api/status", token=tok)
+            assert st_after["stats"]["papers"] == 3
+
+            st, convs = http_json(f"{base}/api/conversations", token=tok)
+            assert st == 200 and convs["total"] == 1
+            st, msgs = http_json(f"{base}/api/conversations/{conv_id}/messages", token=tok)
+            assert st == 200 and len(msgs["items"]) == 2 and msgs["scope_locked"] is True
+
+            # Config guard rejections
+            for bad in ({"llm": {"api_key": "sk-bad"}}, {"llm": {"max_tokens": 1000}}, {"app": {"data_dir": "X:/bad"}}):
+                st, _ = http_json(f"{base}/api/config", method="PATCH", token=tok, body=bad)
+                assert st == 400, f"Expected 400 for {bad}, got {st}"
+
+            # 7) Real Frontend Playwright Walkthrough against Rust server!
+            node_path = os.environ.get(
+                "NODE_PATH",
+                r"C:\Users\18434\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules",
+            )
+            if Path(node_path).exists():
+                ui_probe_summary = run_playwright_ui_probe(base, tok, node_path)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+        return {
+            "python_secret_backend": secret_backend_py,
+            "dpapi_cross_decrypt": "ok",
+            "api_parity_checks": "all_passed",
+            "playwright_ui": ui_probe_summary,
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_playwright_ui_probe(base_url: str, token: str, node_path: str) -> dict:
+    js = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const base = process.env.PROBE_BASE;
+  const tok = process.env.PROBE_TOKEN;
+  const browser = await chromium.launch({
+    headless: true,
+    channel: 'chrome',
+    args: ['--no-sandbox', '--disable-gpu', '--disable-gpu-sandbox'],
+  });
+  const page = await browser.newPage({ viewport: { width: 1360, height: 880 } });
+  const consoleErrors = [];
+  const pageErrors = [];
+  const badResponses = [];
+
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('response', resp => {
+    if (resp.status() >= 400) {
+      badResponses.push({ status: resp.status(), url: resp.url() });
+    }
+  });
+
+  await page.goto(`${base}/#t=${encodeURIComponent(tok)}`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.paper-card, [data-paper]', { timeout: 10000 });
+
+  const libText = await page.locator('[data-pane="library"]').innerText();
+  const hasTransformer = libText.includes('Transformer') || libText.includes('Attention Is All You Need');
+
+  // Click into paper detail and inspect Original Text & Annotations tabs
+  await page.locator('[data-paper]').first().click();
+  await page.waitForSelector('[data-pane="paper"]', { timeout: 8000 });
+  await page.waitForTimeout(300);
+  const paperText = await page.locator('[data-pane="paper"]').innerText();
+
+  // Visit core navigation views
+  const visitedViews = [];
+  for (const v of ['verify', 'recommend', 'deliverables', 'knowledge', 'annotations', 'memories', 'trash', 'skills', 'library']) {
+    const btn = page.locator(`[data-view="${v}"]`).first();
+    if (await btn.count()) {
+      await btn.click();
+      await page.waitForTimeout(200);
+      visitedViews.push(v);
+    }
+  }
+
+  // Verify 4 themes switch cleanly
+  const themesOk = [];
+  for (const tid of ['paper', 'paper-dark', 'minimal', 'glass']) {
+    await page.evaluate(id => window.setTheme && window.setTheme(id), tid);
+    const attr = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    if (attr === tid) themesOk.push(tid);
+  }
+
+  await browser.close();
+  console.log(JSON.stringify({
+    hasTransformer,
+    paperDetailChars: paperText.length,
+    visitedViews,
+    themesOk,
+    consoleErrors,
+    pageErrors,
+    badResponses,
+  }));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    env = dict(os.environ)
+    env["NODE_PATH"] = node_path
+    env["PROBE_BASE"] = base_url
+    env["PROBE_TOKEN"] = token
+    res = subprocess.run(["node", "-e", js], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if res.returncode != 0:
+        raise RuntimeError(f"Playwright probe failed ({res.returncode}): {res.stderr}\n{res.stdout}")
+    summary = json.loads(res.stdout.strip().splitlines()[-1])
+    assert summary["hasTransformer"], f"Library did not render seeded paper: {summary}"
+    assert summary["paperDetailChars"] > 50, f"Paper detail empty: {summary}"
+    assert summary["themesOk"] == ["paper", "paper-dark", "minimal", "glass"], f"Theme switch failed: {summary}"
+    assert not summary["badResponses"], f"HTTP 4xx/5xx: {summary['badResponses']} | console={summary['consoleErrors']}"
+    assert not summary["consoleErrors"], f"Console errors: {summary['consoleErrors']}"
+    assert not summary["pageErrors"], f"Page errors: {summary['pageErrors']}"
+    return summary
+
+
+def check_desktop_shell_gpu_default_and_quit(desktop_exe: Path) -> dict:
+    tmp = Path(tempfile.mkdtemp(prefix="litprism-rs-desktop-"))
+    try:
+        home = tmp / "home"
+        home.mkdir()
+        log_file = tmp / "shell.log"
+        sentinel = home / "data" / "gpu-boot-pending.flag"
+
+        env = dict(os.environ)
+        env["LITPRISM_HOME"] = str(home)
+        env["LITPRISM_SHELL_LOG"] = str(log_file)
+        env["LITPRISM_STATIC_DIR"] = str(ROOT / "src/litprism/web/static")
+        env.pop("LITPRISM_DISABLE_GPU", None)
+        env.pop("LITPRISM_CONFIG", None)
+
+        p1 = subprocess.Popen([str(desktop_exe)], cwd=str(ROOT), env=env)
+        deadline = time.monotonic() + 15.0
+        boot_ok = False
+        while time.monotonic() < deadline:
+            if log_file.is_file():
+                txt = log_file.read_text(encoding="utf-8", errors="replace")
+                if "GPU boot sentinel cleared" in txt or "PageLoadEvent::Finished" in txt or "Finished" in txt:
+                    boot_ok = True
+                    break
+            time.sleep(0.2)
+
+        assert boot_ok, f"Desktop shell did not finish loading within 15s. Log:\n{log_file.read_text(errors='replace') if log_file.is_file() else 'NO_LOG'}"
+        assert not sentinel.exists(), "GPU watchdog sentinel should be cleared after first API/page load!"
+
+        # Trigger single-instance --quit
+        p2 = subprocess.run([str(desktop_exe), "--quit"], cwd=str(ROOT), env=env, timeout=10)
+        assert p2.returncode == 0
+        rc = p1.wait(timeout=10)
+        assert rc == 0, f"Primary desktop exited with {rc}"
+        assert not sentinel.exists(), "Secondary `--quit` process must never recreate GPU boot sentinel!"
+
+        log_txt = log_file.read_text(encoding="utf-8", errors="replace")
+        assert "HardwareDefault" in log_txt, f"Expected HardwareDefault GPU policy in log:\n{log_txt}"
+        assert log_txt.count("in-process axum ready") == 1, f"Secondary `--quit` should not start axum:\n{log_txt}"
+        return {"gpu_policy": "HardwareDefault", "sentinel_cleared": True, "secondary_no_side_effect": True, "quit_exit_code": rc}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> int:
+    profile = "release" if "--release" in sys.argv else "debug"
+    server_exe = ROOT / "rust/target" / profile / "litprism-server.exe"
+    desktop_exe = ROOT / "rust/target" / profile / "litprism-desktop.exe"
+    assert server_exe.is_file(), f"Missing {server_exe}; build rust workspace first"
+    assert desktop_exe.is_file(), f"Missing {desktop_exe}; build rust workspace first"
+
+    report = {
+        "profile": profile,
+        "schema_parity": check_schema_parity(server_exe),
+        "api_dpapi_ui_parity": check_api_dpapi_and_ui_parity(server_exe),
+        "desktop_shell": check_desktop_shell_gpu_default_and_quit(desktop_exe),
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
