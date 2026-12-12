@@ -13,9 +13,27 @@ use backup_routes::BackupCoordinator;
 use litprism_core::{Config, KnowledgeBase, Roots};
 use serde_json::json;
 use std::{
+    net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::{Arc, RwLock},
 };
+
+pub use litprism_core::browser_port_allowed;
+
+pub fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
+    let mut rejected = Vec::new();
+    for _ in 0..16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        if port != 0 || browser_port_allowed(listener.local_addr()?.port()) {
+            return Ok(listener);
+        }
+        rejected.push(listener);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AddrNotAvailable,
+        "未能分配浏览器可访问的本地端口",
+    ))
+}
 
 #[derive(Clone)]
 pub struct ServerState {
@@ -113,6 +131,18 @@ mod tests {
     use axum::http::Method;
     use tempfile::TempDir;
     use tower::ServiceExt;
+
+    #[test]
+    fn automatic_ports_exclude_browser_restricted_services() {
+        for port in [0, 80, 2049, 6000, 6667, 10080] {
+            assert!(!browser_port_allowed(port));
+        }
+        for port in [5999, 6001, 8765, 9433, 49152] {
+            assert!(browser_port_allowed(port));
+        }
+        let listener = bind_loopback(0).unwrap();
+        assert!(browser_port_allowed(listener.local_addr().unwrap().port()));
+    }
 
     fn make_app() -> (TempDir, Router, String) {
         let tmp = TempDir::new().unwrap();

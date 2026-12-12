@@ -58,6 +58,7 @@ packaging/shots/
 packaging/dist/
 packaging/build/
 rust/target/
+rust/crates/litprism-desktop/sidecar/
 
 # ---- 编辑器 / 系统 ----
 .idea/

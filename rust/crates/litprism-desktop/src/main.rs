@@ -1,33 +1,41 @@
-//! 文献棱镜 LitPrism · Rust + Tauri 2 桌面外壳（Phase 1）
+//! 文献棱镜 LitPrism · Tauri 2 桌面外壳（路线 B：Python onedir sidecar + 可选 `--rust-backend`）
 //!
 //! 架构特性：
-//! - 同进程内嵌 `axum` 服务监听 `127.0.0.1:0`，彻底消除 PyInstaller sidecar 解包延迟与孤儿进程；
-//! - 默认开启硬件 GPU 加速；提供两层兜底：
-//!   1. 显式参数 `--disable-gpu` 或环境变量 `LITPRISM_DISABLE_GPU=1`；
-//!   2. 启动看门狗 `gpu-boot-pending.flag`：仅由单实例胜出的主进程在 `setup()` 中写入，
-//!      前端完成首次 API 通信或页面加载后立即清除；若上次开 GPU 启动未完成首屏（疑似崩溃），
-//!      本次启动自动注入软件渲染参数并记录日志；
-//! - 单实例锁：`--quit` 或重复启动不会打开 SQLite、不会起后台服务、也不会误写哨兵文件。
+//! - 默认模式（路线 B）：拉起本地 `onedir` Python sidecar（无需每次解压 140MB `_MEI`），
+//!   挂载 Windows Job Object (`KILL_ON_JOB_CLOSE`) 彻底杜绝孤儿进程，窗口同源加载
+//!   `http://127.0.0.1:<port>/#t=<token>`（100% 复用既有全功能 FastAPI 与前端）；
+//! - 实验构建启用 `experimental-axum` 后可通过 `--rust-backend` 运行内嵌服务；
+//! - 默认开启硬件 GPU 加速；提供 `--disable-gpu` 开关与启动看门狗自动降级；
+//! - 单实例锁：支持 `--quit` 优雅退出并同步回收 sidecar。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use litprism_core::{load_config, KnowledgeBase, Roots};
-use litprism_server::{backup_routes::BackupCoordinator, generate_token, serve, ServerState};
+mod sidecar;
+
+use litprism_core::Roots;
+#[cfg(feature = "experimental-axum")]
+use litprism_core::{load_config, KnowledgeBase};
+#[cfg(feature = "experimental-axum")]
+use litprism_server::{
+    backup_routes::BackupCoordinator, bind_loopback, generate_token, serve, ServerState,
+};
+use sidecar::{locate_sidecar, SidecarManager};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    net::TcpListener,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, RwLock,
+        Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(feature = "experimental-axum")]
+use std::{sync::RwLock, time::Duration};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-const SAFE_GPU_ARGS: &str =
-    "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox";
+const SAFE_GPU_ARGS: &str = "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox";
 
 fn log_line(path: &Path, msg: &str) {
     let ts = SystemTime::now()
@@ -71,25 +79,74 @@ fn decide_gpu_policy(args: &[String], sentinel: &Path) -> GpuPolicy {
     GpuPolicy::HardwareDefault
 }
 
+fn use_rust_backend(args: &[String]) -> bool {
+    if !cfg!(feature = "experimental-axum") {
+        return false;
+    }
+    if args.iter().any(|a| a == "--rust-backend") {
+        return true;
+    }
+    std::env::var("LITPRISM_BACKEND")
+        .map(|v| v.trim().eq_ignore_ascii_case("rust"))
+        .unwrap_or(false)
+}
+
+fn open_external_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("cmd.exe")
+            .args(["/d", "/s", "/c", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn url_encode_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn error_data_url(message: &str) -> String {
+    let escaped = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><body style=\"margin:0;background:#141413;color:#f07171;\
+         font:14px/1.7 -apple-system,'Segoe UI','Microsoft YaHei',sans-serif;padding:32px\">\
+         <h3 style=\"margin:0 0 12px\">后台服务启动失败</h3>\
+         <pre style=\"white-space:pre-wrap;color:#c7c2b8\">{escaped}</pre></body>"
+    );
+    format!("data:text/html;charset=utf-8,{}", url_encode_simple(&html))
+}
+
 fn main() {
     let cli_args: Vec<String> = std::env::args().collect();
     let is_quit_cmd = cli_args.iter().any(|a| a == "--quit");
+    let rust_mode = use_rust_backend(&cli_args);
     let log_path = std::env::var("LITPRISM_SHELL_LOG")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("litprism-rust-shell.log"));
+        .unwrap_or_else(|_| std::env::temp_dir().join("litprism-tauri-shell.log"));
+    let sidecar_err_log = log_path.with_file_name("litprism-sidecar-stderr.log");
 
     let roots = Roots::detect();
-    // Read-only GPU policy probe BEFORE Tauri init (never writes sentinel here so secondary
-    // single-instance processes or `--quit` never clobber primary state).
-    let cfg_probe = if is_quit_cmd {
-        None
-    } else {
-        Some(load_config(None, Some(roots.clone())).expect("加载 LitPrism 配置失败"))
-    };
-    let sentinel = cfg_probe
-        .as_ref()
-        .map(|c| c.data_path().join("gpu-boot-pending.flag"))
-        .unwrap_or_else(|| roots.app_root.join("data").join("gpu-boot-pending.flag"));
+    let sentinel = roots.app_root.join("data").join("gpu-boot-pending.flag");
 
     let gpu_policy = if is_quit_cmd {
         GpuPolicy::HardwareDefault
@@ -104,13 +161,16 @@ fn main() {
         }
     };
 
+    let sidecar_mgr = SidecarManager::new();
+    let sidecar_for_setup = sidecar_mgr.clone();
     let setup_log = log_path.clone();
     let setup_roots = roots.clone();
     let setup_policy = gpu_policy.clone();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == "--quit") {
+                app.state::<SidecarManager>().shutdown();
                 app.exit(0);
                 return;
             }
@@ -120,15 +180,16 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        .manage(sidecar_mgr)
         .setup(move |app| {
-            // If `--quit` was invoked when no primary instance was running, exit quietly.
             if is_quit_cmd {
                 app.handle().exit(0);
                 return Ok(());
             }
 
-            let cfg = cfg_probe.expect("config loaded for primary instance");
-            let data_dir = cfg.data_path();
+            if let Some(parent) = sentinel.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             if matches!(setup_policy, GpuPolicy::HardwareDefault) {
                 let _ = fs::write(&sentinel, format!("pid={}", std::process::id()));
             }
@@ -136,73 +197,113 @@ fn main() {
             log_line(
                 &setup_log,
                 &format!(
-                    "boot pid={} gpu_policy={:?} app_root={} data_dir={}",
+                    "boot pid={} backend={} gpu_policy={:?} app_root={}",
                     std::process::id(),
+                    if rust_mode { "rust" } else { "python-sidecar" },
                     setup_policy,
-                    setup_roots.app_root.display(),
-                    data_dir.display()
+                    setup_roots.app_root.display()
                 ),
             );
 
-            let kb = KnowledgeBase::open(&cfg, None).expect("初始化 SQLite 知识库失败");
-            let static_dir = std::env::var_os("LITPRISM_STATIC_DIR")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| setup_roots.static_dir())
-                .expect("找不到静态前端资源目录 src/litprism/web/static");
-
-            let token = generate_token();
-            let std_listener = TcpListener::bind("127.0.0.1:0").expect("绑定 127.0.0.1:0 失败");
-            let port = std_listener.local_addr().unwrap().port();
-            std_listener.set_nonblocking(true).unwrap();
-
             let sentinel_cleared = Arc::new(AtomicBool::new(false));
-            let sentinel_path_cb = sentinel.clone();
-            let log_path_cb = setup_log.clone();
-            let cleared_flag_cb = sentinel_cleared.clone();
-            let on_ready = Arc::new(move || {
-                if !cleared_flag_cb.swap(true, Ordering::SeqCst) {
-                    let _ = fs::remove_file(&sentinel_path_cb);
-                    log_line(
-                        &log_path_cb,
-                        "first frontend API call observed; GPU boot sentinel cleared",
-                    );
-                }
-            });
 
-            let state = ServerState {
-                kb: Arc::new(kb),
-                cfg: Arc::new(RwLock::new(cfg)),
-                roots: setup_roots,
-                static_dir,
-                token: Some(token.clone()),
-                on_ready_signal: Some(on_ready),
-                backup: Arc::new(BackupCoordinator::new()),
+            let (target_url, allowed_port): (String, Option<u16>) = match rust_mode {
+                #[cfg(feature = "experimental-axum")]
+                true => {
+                    let cfg = load_config(None, Some(setup_roots.clone()))
+                        .map_err(|e| format!("加载 LitPrism 配置失败：{e}"))?;
+                    let kb = KnowledgeBase::open(&cfg, None)
+                        .map_err(|e| format!("初始化 SQLite 知识库失败：{e}"))?;
+                    let static_dir = std::env::var_os("LITPRISM_STATIC_DIR")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| setup_roots.static_dir())
+                        .ok_or("找不到静态前端资源目录 src/litprism/web/static")?;
+
+                    let token = generate_token();
+                    let std_listener = bind_loopback(0)?;
+                    let port = std_listener.local_addr()?.port();
+                    std_listener.set_nonblocking(true)?;
+
+                    let sentinel_path_cb = sentinel.clone();
+                    let log_path_cb = setup_log.clone();
+                    let cleared_flag_cb = sentinel_cleared.clone();
+                    let on_ready = Arc::new(move || {
+                        if !cleared_flag_cb.swap(true, Ordering::SeqCst) {
+                            let _ = fs::remove_file(&sentinel_path_cb);
+                            log_line(
+                                &log_path_cb,
+                                "first frontend API call observed; GPU boot sentinel cleared",
+                            );
+                        }
+                    });
+
+                    let state = ServerState {
+                        kb: Arc::new(kb),
+                        cfg: Arc::new(RwLock::new(cfg)),
+                        roots: setup_roots.clone(),
+                        static_dir,
+                        token: Some(token.clone()),
+                        on_ready_signal: Some(on_ready),
+                        backup: Arc::new(BackupCoordinator::new()),
+                    };
+
+                    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+                    std::thread::spawn(move || {
+                        let rt = tokio::runtime::Builder::new_multi_thread()
+                            .enable_all()
+                            .worker_threads(2)
+                            .build()
+                            .expect("Tokio runtime init failed");
+                        rt.block_on(async move {
+                            let listener = tokio::net::TcpListener::from_std(std_listener)
+                                .expect("TcpListener::from_std failed");
+                            let _ = ready_tx.send(());
+                            let _ = serve(listener, state).await;
+                        });
+                    });
+                    let _ = ready_rx.recv_timeout(Duration::from_secs(5));
+                    log_line(
+                        &setup_log,
+                        &format!("in-process axum ready at http://127.0.0.1:{port}"),
+                    );
+                    (
+                        format!("http://127.0.0.1:{port}/#t={}", url_encode_simple(&token)),
+                        Some(port),
+                    )
+                }
+                _ => {
+                    let res_dir = app.path().resource_dir().ok();
+                    match locate_sidecar(res_dir.as_deref(), &setup_roots).and_then(|exe| {
+                        log_line(&setup_log, &format!("sidecar path: {}", exe.display()));
+                        sidecar_for_setup.spawn_and_handshake(&exe, &sidecar_err_log)
+                    }) {
+                        Ok((hs, elapsed_ms)) => {
+                            log_line(
+                                &setup_log,
+                                &format!(
+                                    "sidecar handshake ok in {}ms: port={} pid={:?}",
+                                    elapsed_ms, hs.port, hs.pid
+                                ),
+                            );
+                            (
+                                format!(
+                                    "http://127.0.0.1:{}/#t={}",
+                                    hs.port,
+                                    url_encode_simple(&hs.token)
+                                ),
+                                Some(hs.port),
+                            )
+                        }
+                        Err(err_msg) => {
+                            log_line(&setup_log, &format!("sidecar startup failed: {err_msg}"));
+                            let _ = fs::remove_file(&sentinel);
+                            (error_data_url(&err_msg), None)
+                        }
+                    }
+                }
             };
 
-            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .worker_threads(2)
-                    .build()
-                    .expect("Tokio runtime init failed");
-                rt.block_on(async move {
-                    let listener = tokio::net::TcpListener::from_std(std_listener)
-                        .expect("TcpListener::from_std failed");
-                    let _ = ready_tx.send(());
-                    if let Err(e) = serve(listener, state).await {
-                        eprintln!("axum serve error: {e}");
-                    }
-                });
-            });
-            let _ = ready_rx.recv_timeout(Duration::from_secs(5));
-            log_line(
-                &setup_log,
-                &format!("in-process axum ready at http://127.0.0.1:{port}"),
-            );
-
-            let target_url = format!("http://127.0.0.1:{port}/#t={token}");
             let parsed: tauri::Url = target_url.parse()?;
             let load_log = setup_log.clone();
             let load_sentinel = sentinel.clone();
@@ -213,12 +314,32 @@ fn main() {
                 .inner_size(1360.0, 880.0)
                 .min_inner_size(960.0, 640.0)
                 .center()
+                .on_navigation(move |url| {
+                    let s = url.as_str();
+                    if s == "about:blank" || s.starts_with("data:") {
+                        return true;
+                    }
+                    if let Some(port) = allowed_port {
+                        let is_local = url.scheme() == "http"
+                            && url.host_str() == Some("127.0.0.1")
+                            && url.port() == Some(port);
+                        if is_local {
+                            return true;
+                        }
+                    }
+                    if url.scheme() == "http" || url.scheme() == "https" {
+                        open_external_url(s);
+                        return false;
+                    }
+                    false
+                })
                 .on_page_load(move |_win, payload| {
                     log_line(&load_log, &format!("on_page_load: {:?}", payload.event()));
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
                         && !load_cleared.swap(true, Ordering::SeqCst)
                     {
                         let _ = fs::remove_file(&load_sentinel);
+                        log_line(&load_log, "page load finished; GPU boot sentinel cleared");
                     }
                 });
 
@@ -229,8 +350,14 @@ fn main() {
             let _win = builder.build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running LitPrism desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building LitPrism desktop");
+
+    app.run(|handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            handle.state::<SidecarManager>().shutdown();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -248,7 +375,6 @@ mod tests {
             decide_gpu_policy(&["litprism".into()], &sentinel),
             GpuPolicy::HardwareDefault
         );
-
         assert!(matches!(
             decide_gpu_policy(&["litprism".into(), "--disable-gpu".into()], &sentinel),
             GpuPolicy::ForcedSoftware(_)
@@ -259,7 +385,6 @@ mod tests {
             decide_gpu_policy(&["litprism".into()], &sentinel),
             GpuPolicy::WatchdogAutoFallback
         );
-
         assert_eq!(
             decide_gpu_policy(&["litprism".into(), "--enable-gpu".into()], &sentinel),
             GpuPolicy::HardwareDefault

@@ -1,5 +1,8 @@
 """Offline Python <-> Rust Phase 1 contract parity & real Web UI verification.
 
+Use --installed-dir DIR to check only a freshly installed Tauri build against
+the local release manifest, without overriding its bundled sidecar path.
+
 Runs in an isolated temp directory (never touches user LITPRISM_HOME).
 Verifies:
   1. SQLite schema v17 exact table/column parity + Python N08 backup validator on Rust-built DB.
@@ -9,14 +12,17 @@ Verifies:
      conversations, config validation guards).
   4. Real LitPrism Web UI (src/litprism/web/static/) loaded from Rust axum server via headless
      Playwright across all views & 4 themes: 0 console errors, 0 page errors, 0 HTTP 4xx/5xx.
-  5. Rust Tauri 2 desktop shell (litprism-desktop.exe): GPU-default boot -> sentinel cleared ->
-     single-instance `--quit` clean shutdown with 0 leftover processes.
+  5. Tauri with --rust-backend, plus default Python startup, authenticated WebView access and
+     normal/forced shutdown when LITPRISM_SIDECAR or the local onedir executable is present.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -63,10 +69,14 @@ def http_json(url: str, *, method: str = "GET", token: str | None = None, body: 
         return exc.code, payload
 
 
-def start_rust_server(exe: Path, home_dir: Path, *, no_token: bool = False):
-    env = dict(os.environ)
+def isolated_env(home_dir: Path) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("LITPRISM_")}
     env["LITPRISM_HOME"] = str(home_dir)
-    env.pop("LITPRISM_CONFIG", None)
+    return env
+
+
+def start_rust_server(exe: Path, home_dir: Path, *, no_token: bool = False):
+    env = isolated_env(home_dir)
     args = [str(exe), "--port", "0", "--static-dir", str(ROOT / "src/litprism/web/static")]
     if no_token:
         args.append("--no-token")
@@ -478,47 +488,96 @@ const { chromium } = require('playwright');
     return summary
 
 
-def check_desktop_shell_gpu_default_and_quit(desktop_exe: Path) -> dict:
+def check_desktop_shell(
+    desktop_exe: Path, sidecar: Path | None = None, *, forced: bool = False, installed: bool = False,
+    default_home: Path | None = None,
+) -> dict:
+    import _winapi
+
     tmp = Path(tempfile.mkdtemp(prefix="litprism-rs-desktop-"))
+    primary = None
+    service_handle = None
     try:
-        home = tmp / "home"
-        home.mkdir()
+        home = default_home or tmp / "home"
+        if default_home is None:
+            home.mkdir()
         log_file = tmp / "shell.log"
+        access_log = tmp / "litprism-sidecar-stderr.log"
         sentinel = home / "data" / "gpu-boot-pending.flag"
 
-        env = dict(os.environ)
-        env["LITPRISM_HOME"] = str(home)
+        env = isolated_env(home)
+        if default_home is not None:
+            del env["LITPRISM_HOME"]
         env["LITPRISM_SHELL_LOG"] = str(log_file)
-        env["LITPRISM_STATIC_DIR"] = str(ROOT / "src/litprism/web/static")
-        env.pop("LITPRISM_DISABLE_GPU", None)
-        env.pop("LITPRISM_CONFIG", None)
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(tmp / "webview")
+        args = [str(desktop_exe)]
+        if installed:
+            sidecar = desktop_exe.parent / "sidecar/litprism-sidecar.exe"
+            assert sidecar.is_file(), f"Missing installed sidecar: {sidecar}"
+        if sidecar:
+            if not installed:
+                env["LITPRISM_SIDECAR"] = str(sidecar)
+            env.update(LITPRISM_ACCESS_LOG="1", LITPRISM_LOG_LEVEL="info")
+        else:
+            env["LITPRISM_STATIC_DIR"] = str(ROOT / "src/litprism/web/static")
+            args.append("--rust-backend")
 
-        p1 = subprocess.Popen([str(desktop_exe)], cwd=str(ROOT), env=env)
-        deadline = time.monotonic() + 15.0
-        boot_ok = False
+        cwd = tmp if installed else ROOT
+        primary = subprocess.Popen(args, cwd=cwd, env=env)
+        deadline = time.monotonic() + 35
+        backend = "python-sidecar" if sidecar else "rust"
         while time.monotonic() < deadline:
-            if log_file.is_file():
-                txt = log_file.read_text(encoding="utf-8", errors="replace")
-                if "GPU boot sentinel cleared" in txt or "PageLoadEvent::Finished" in txt or "Finished" in txt:
-                    boot_ok = True
-                    break
+            assert primary.poll() is None, "Desktop exited early. Close any other running Tauri instance."
+            log = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
+            access = access_log.read_text(encoding="utf-8", errors="replace") if access_log.exists() else ""
+            assert "sidecar startup failed" not in log, "Desktop could not start its sidecar"
+            if "GPU boot sentinel cleared" in log and (not sidecar or 'GET /api/status HTTP/1.1" 200' in access):
+                break
             time.sleep(0.2)
+        else:
+            raise AssertionError(f"{backend} desktop did not complete startup within 35s")
 
-        assert boot_ok, f"Desktop shell did not finish loading within 15s. Log:\n{log_file.read_text(errors='replace') if log_file.is_file() else 'NO_LOG'}"
-        assert not sentinel.exists(), "GPU watchdog sentinel should be cleared after first API/page load!"
-
-        # Trigger single-instance --quit
-        p2 = subprocess.run([str(desktop_exe), "--quit"], cwd=str(ROOT), env=env, timeout=10)
-        assert p2.returncode == 0
-        rc = p1.wait(timeout=10)
-        assert rc == 0, f"Primary desktop exited with {rc}"
-        assert not sentinel.exists(), "Secondary `--quit` process must never recreate GPU boot sentinel!"
-
-        log_txt = log_file.read_text(encoding="utf-8", errors="replace")
-        assert "HardwareDefault" in log_txt, f"Expected HardwareDefault GPU policy in log:\n{log_txt}"
-        assert log_txt.count("in-process axum ready") == 1, f"Secondary `--quit` should not start axum:\n{log_txt}"
-        return {"gpu_policy": "HardwareDefault", "sentinel_cleared": True, "secondary_no_side_effect": True, "quit_exit_code": rc}
+        assert f"boot pid={primary.pid} backend={backend} gpu_policy=HardwareDefault" in log
+        assert not sentinel.exists()
+        result = {"backend": backend, "gpu_policy": "HardwareDefault", "sentinel_cleared": True}
+        if sidecar:
+            match = re.search(r"sidecar handshake ok in (\d+)ms: port=(\d+) pid=Some\((\d+)\)", log)
+            located = re.search(r"sidecar path: (.+)", log)
+            assert match and located and Path(located.group(1)).samefile(sidecar)
+            elapsed_ms, port, pid = map(int, match.groups())
+            service_handle = _winapi.OpenProcess(0x00100000, False, pid)
+            assert http_json(f"http://127.0.0.1:{port}/api/status")[0] == 401
+            assert 'GET /api/ping HTTP/1.1" 200' in access
+            assert (home / "data/litprism.db").is_file()
+            if installed:
+                for asset in ("app.js", "app.css"):
+                    assert f'GET /static/{asset} HTTP/1.1" 200' in access, f"WebView failed to load {asset}"
+                result["installed_sidecar"] = str(sidecar)
+            result.update(ready_ms=elapsed_ms, webview_status=200, anonymous_status=401)
+        if forced:
+            primary.kill()
+            primary.wait(timeout=10)
+        else:
+            subprocess.run([str(desktop_exe), "--quit"], cwd=cwd, env=env, timeout=10, check=True)
+            result["quit_exit_code"] = primary.wait(timeout=10)
+            assert result["quit_exit_code"] == 0
+        if service_handle is not None:
+            assert _winapi.WaitForSingleObject(service_handle, 10000) == _winapi.WAIT_OBJECT_0, "Sidecar survived exit"
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                assert probe.connect_ex(("127.0.0.1", port)) != 0, "Sidecar port still listening"
+            result.update(sidecar_exited=True, port_released=True)
+        log = log_file.read_text(encoding="utf-8", errors="replace")
+        assert log.count("boot pid=") == 1 and not sentinel.exists()
+        assert log.count("in-process axum ready") == int(sidecar is None)
+        assert log.count("sidecar handshake ok") == int(sidecar is not None)
+        return result
     finally:
+        if primary is not None and primary.poll() is None:
+            primary.kill()
+            primary.wait(timeout=10)
+        if service_handle is not None:
+            _winapi.CloseHandle(service_handle)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -705,8 +764,37 @@ def check_n08_backup_interop(server_exe: Path) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_installed_desktop(directory: Path, *, default_home: Path | None = None) -> dict:
+    sys.path.insert(0, str(ROOT / "packaging"))
+    import release_tauri
+
+    manifest = json.loads(release_tauri.MANIFEST.read_text(encoding="utf-8"))
+    expected = manifest["sidecar"]["files"]
+    desktop = directory / "litprism-desktop.exe"
+    built = ROOT / "rust/target/release/litprism-desktop.exe"
+    release_tauri.verify_nsis_shell(built, desktop)
+    release_tauri.verify_sidecar(directory / "sidecar", expected)
+    report = {
+        "shell_sha256": release_tauri.sha256(desktop),
+        "sidecar_files_verified": len(expected),
+        "normal": check_desktop_shell(desktop, installed=True, default_home=default_home),
+        "forced": check_desktop_shell(desktop, installed=True, forced=True),
+    }
+    release_tauri.verify_sidecar(directory / "sidecar", expected)
+    return report
+
+
 def main() -> int:
-    profile = "release" if "--release" in sys.argv else "debug"
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true")
+    mode.add_argument("--installed-dir", type=Path)
+    parser.add_argument("--experimental-axum", action="store_true", help="Test an experimental-axum desktop build")
+    args = parser.parse_args()
+    if args.installed_dir:
+        print(json.dumps(check_installed_desktop(args.installed_dir.resolve()), ensure_ascii=False, indent=2))
+        return 0
+    profile = "release" if args.release else "debug"
     server_exe = ROOT / "rust/target" / profile / "litprism-server.exe"
     desktop_exe = ROOT / "rust/target" / profile / "litprism-desktop.exe"
     assert server_exe.is_file(), f"Missing {server_exe}; build rust workspace first"
@@ -717,8 +805,17 @@ def main() -> int:
         "schema_parity": check_schema_parity(server_exe),
         "api_dpapi_ui_parity": check_api_dpapi_and_ui_parity(server_exe),
         "n08_backup_interop": check_n08_backup_interop(server_exe),
-        "desktop_shell": check_desktop_shell_gpu_default_and_quit(desktop_exe),
     }
+    if args.experimental_axum:
+        report["desktop_shell"] = check_desktop_shell(desktop_exe)
+    sidecar = Path(os.environ.get("LITPRISM_SIDECAR") or ROOT / "packaging/dist/litprism-sidecar/litprism-sidecar.exe")
+    if sidecar.is_file():
+        report["python_desktop"] = check_desktop_shell(desktop_exe, sidecar.resolve())
+        report["python_desktop_forced_exit"] = check_desktop_shell(desktop_exe, sidecar.resolve(), forced=True)
+    elif os.environ.get("LITPRISM_SIDECAR"):
+        raise FileNotFoundError(sidecar)
+    else:
+        report["python_desktop"] = {"skipped": "Set LITPRISM_SIDECAR to a built sidecar executable"}
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

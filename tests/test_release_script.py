@@ -3,14 +3,58 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location('litprism_release', ROOT / 'packaging' / 'release.py')
+def _load(script='release.py'):
+    spec = importlib.util.spec_from_file_location('litprism_release', ROOT / 'packaging' / script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_tauri_allows_only_nsis_bundle_marker_change(tmp_path):
+    release = _load('release_tauri.py')
+    built = tmp_path / 'built.exe'
+    installed = tmp_path / 'installed.exe'
+    built.write_bytes(b'first__TAURI_BUNDLE_TYPE_VAR_UNKlast')
+    installed.write_bytes(b'first__TAURI_BUNDLE_TYPE_VAR_NSSlast')
+    release.verify_nsis_shell(built, installed)
+    installed.write_bytes(b'first__TAURI_BUNDLE_TYPE_VAR_NSSold!')
+    with pytest.raises(RuntimeError, match='桌面程序'):
+        release.verify_nsis_shell(built, installed)
+
+
+def test_tauri_detects_missing_extra_and_stale_files(tmp_path, monkeypatch):
+    release = _load('release_tauri.py')
+    monkeypatch.setattr(release, 'ROOT', tmp_path)
+    source = tmp_path / 'src/litprism/web/static/index.html'
+    config = tmp_path / 'config/config.example.yaml'
+    bundle = tmp_path / 'sidecar'
+    installed = bundle / '_internal/litprism/web/static/index.html'
+    sample = bundle / '_internal/config/config.example.yaml'
+    for path in (source, config, installed, sample):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'current')
+    hashes = release.file_hashes(bundle)
+    release.verify_sidecar(bundle, hashes)
+    extra = bundle / 'old.dll'
+    extra.write_bytes(b'old')
+    with pytest.raises(RuntimeError, match='old.dll'):
+        release.verify_sidecar(bundle, hashes)
+    extra.unlink()
+    installed.unlink()
+    with pytest.raises(RuntimeError, match='index.html'):
+        release.verify_sidecar(bundle, hashes)
+    installed.write_bytes(b'old')
+    with pytest.raises(RuntimeError, match='静态资源'):
+        release.verify_sidecar(bundle, release.file_hashes(bundle))
+    installed.write_bytes(source.read_bytes())
+    sample.write_bytes(b'old')
+    with pytest.raises(RuntimeError, match='配置样例'):
+        release.verify_sidecar(bundle, release.file_hashes(bundle))
 
 
 def test_schema_version_matches_source():

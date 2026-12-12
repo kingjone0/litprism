@@ -4,11 +4,10 @@
 
 use litprism_core::{load_config, KnowledgeBase, Roots};
 use litprism_server::{
-    backup_routes::BackupCoordinator, build_router, generate_token, ServerState,
+    backup_routes::BackupCoordinator, bind_loopback, build_router, generate_token, ServerState,
 };
 use serde_json::json;
 use std::{
-    net::TcpListener,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -58,8 +57,7 @@ async fn main() {
         generate_token()
     };
 
-    let std_listener =
-        TcpListener::bind(("127.0.0.1", port)).expect("绑定 127.0.0.1 端口失败");
+    let std_listener = bind_loopback(port).expect("绑定 127.0.0.1 端口失败");
     let bound_port = std_listener.local_addr().unwrap().port();
     std_listener.set_nonblocking(true).unwrap();
 
