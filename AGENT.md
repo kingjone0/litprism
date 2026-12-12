@@ -4,7 +4,7 @@
 
 ## 当前执行点
 
-2026-12-12，`codex-work` 快进至本地 `gemi` 的 `3600273`，含 `main` 的 `af15159`。另同步 `E:/antigravity` 的 11 个未提交源码文件，在本树接续路线 B。Tauri 2 默认构建只启动 Python onedir，业务改动集中维护 Python。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。Electron 仍是 v1.0.0 发布基线。Windows 安装测试见 `.github/workflows/tauri-install.yml` 和[接手记录](docs/当前实现与验收状态.md#tauri-安装包解包验收)。
+2026-12-12，`codex-work` 已同步本地 `gemi` 的 `3600273` 并提交 `890a717`。Tauri 2 默认构建只启动 Python onedir，业务改动集中维护 Python。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。Electron 仍是 v1.0.0 发布基线。[GitHub Windows 安装验收](docs/当前实现与验收状态.md#github-windows-安装验收)已通过，云端和本地包依赖版本不同。下一步处理[多篇对比中断复现](docs/当前实现与验收状态.md#多篇对比中断复现)，先验成功调用复用与失败显式重试。
 
 gemi 工作树（`E:/antigravity`）2026-11-21 完成前端展示优化 V1～V5 全量收口（`c8a6973`，未 push/打包）：**V1** 地基与图标（`2b92ab3`：设计 token、语义图标补齐与导航去重）；**V2** 功能入口清晰化（`07b1c94`：详情动作主次分层、重命名/删除收进 `⋮` 溢出菜单、输入占用常显 chip、设置导航指示条、遗留空态统一收敛）；**V3** 降噪与排版层级（`b4e59e4`：详情 meta 两层化收进 `run-detail` 折叠条、回答引用 `cite-chip` 样式化、toast 样式轻量化、文献列表分层）；**V4** 轻量动效（`ce5a501`：纯 CSS 面板淡入动效，规避无头环境下 View Transitions 挂起渲染隐患）；**V5** 审查收口与工作流适配（`c8a6973`：修复标注空态双重触发 P2 与溢出菜单自闭合 P3，适配默认工作流套件第 484 行溢出菜单展开消除 30s 超时）。全套 pytest 1692 项（2 项跳过）、默认离线工作流、N10 56 组、Desktop 31 项全部通过。详见 [前端展示优化报告](docs/前端展示优化报告-2026-11-21.md)。
 
