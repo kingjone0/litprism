@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from check_rust_phase1_parity import ROOT, check_installed_desktop
+from check_packaged_business import check_business
 
 sys.path.insert(0, str(ROOT / "packaging"))
 import release_tauri
@@ -78,6 +79,7 @@ def main() -> None:
             assert all(path.is_file() for path in shortcuts), shortcuts
             report = check_installed_desktop(directory, default_home=HOME)
             print(json.dumps(report, ensure_ascii=False), flush=True)
+            check_business(directory)
             if directory == HOME:
                 config_hash = release_tauri.sha256(CONFIG)
                 with closing(sqlite3.connect(DATABASE)) as database:

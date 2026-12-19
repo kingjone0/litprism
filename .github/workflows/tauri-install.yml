@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/tauri-install.yml
       - tools/check_tauri_install.py
+      - tools/check_packaged_business.py
       - tools/check_rust_phase1_parity.py
       - packaging/release_tauri.py
       - packaging/requirements-tauri.txt
