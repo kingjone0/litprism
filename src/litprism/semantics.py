@@ -86,6 +86,32 @@ def merge_fragments(excerpts):
     return [merged[t] for t in order]
 
 
+def _comparison_clauses(sentence, by_tag):
+    intact = [(sentence, None, False)]
+    clauses = re.split(r'[；;]', sentence.strip())
+    if len(clauses) != 2:
+        return intact
+    clauses[0] = re.sub(r'^(?:下游适配|预训练任务|训练目标|模型架构|训练数据|评测任务)(?:不同|差异|区别)[：:]\s*', '', clauses[0])
+    scoped = []
+    for clause in clauses:
+        clause = clause.strip()
+        documents = re.findall(r'(?<![A-Za-z0-9])D[1-9]\d*(?![A-Za-z0-9])', clause)
+        if len(documents) != 1 or not clause.startswith(documents[0]):
+            return intact
+        document = documents[0]
+        body = clause[len(document):].strip()
+        missing = bool(re.match(r'(?:的)?(?:已提供材料|所给材料|本批材料|原文)?(?:中)?未(?:说明|提及|报告|给出|描述)', body))
+        citations = parse_citations(clause)
+        if not missing and (not citations or not re.search(r'\w', re.sub(r'\[[^\]]*\]', '', body))):
+            return intact
+        if any(by_tag.get(tag, {}).get('document_tag') != document for tag, _ in citations):
+            return intact
+        scoped.append((clause, document, missing))
+    if scoped[0][1] == scoped[1][1] or scoped[0][2] == scoped[1][2]:
+        return intact
+    return scoped
+
+
 def make_units(fields, excerpts, batch, *, comparison=False):
     """Server assigns IDs and source candidates; model cannot substitute text."""
     merged = merge_fragments(excerpts)
@@ -95,16 +121,22 @@ def make_units(fields, excerpts, batch, *, comparison=False):
     for field, text, refs in fields:
         if not isinstance(text, str) or not text.strip():
             continue
-        document = field.rsplit('|', 1)[-1] if comparison and field.startswith('dimension|') else None
+        cell = field.rsplit('|', 1)[-1] if comparison and field.startswith('dimension|') else None
         fallback = {t for t, _ in parse_citations(' '.join('['+str(r).strip('[]')+']' for r in refs))}
         # Keep semicolon clauses until their sentence-local citations. Splitting
         # earlier detaches the claim and incorrectly falls back to every field ref.
         parts = re.findall(r'.+?(?:[。！？](?:\s*\[P\d+[^\]]*\])*|$)', text.strip(), re.S | re.I)
-        for part in parts:
+        scoped = []
+        for sentence in parts:
+            if comparison and field in ('summary', 'divergence'):
+                scoped.extend(_comparison_clauses(sentence, by_tag))
+            else:
+                scoped.append((sentence, cell, False))
+        for part, document, missing in scoped:
             if not part.strip() or not re.search(r'[\w\u4e00-\u9fff]', re.sub(r'\[[^\]]*\]', '', part)):
                 continue
             own = {t for t, _ in parse_citations(part)}
-            tags = sorted((own or fallback) & by_tag.keys())
+            tags = sorted((own if missing else own or fallback) & by_tag.keys())
             if document:
                 tags = [tag for tag in tags if by_tag[tag].get('document_tag') == document]
             adjacent = _adjacent_for(tags, by_tag, successors, part, limit=None if comparison else 3)
@@ -116,6 +148,8 @@ def make_units(fields, excerpts, batch, *, comparison=False):
                           'quotes': [], 'facts': []})
             if document:
                 units[-1]['document_scope'] = document
+                if missing:
+                    units[-1]['absence_claim'] = True
             elif not comparison:
                 warning = _performance_scope_warning(part, by_tag)
                 if warning:
@@ -413,7 +447,8 @@ def review_units(units, excerpts, cfg, llm, *, tracker=None, comparison=False):
         if unit.get('performance_scope_warning'):
             continue
         if not unit['candidate_tags']:
-            unit['reason'] = '没有可核对的来源。'
+            unit['reason'] = (f"缺少 {unit['document_scope']} 的直接依据，无法确认该文未提及此项。"
+                              if unit.get('absence_claim') else '没有可核对的来源。')
             continue
         if not comparison and len(unit['candidate_tags']) > 3:
             unit['reason'] = '单条陈述关联超过 3 个来源，未删减证据；请拆分陈述或人工核对。'
@@ -707,11 +742,15 @@ def _run_review(fields_by_batch, excerpts, cfg, llm, tracker, *, comparison=Fals
         coverage = {'complete': False, 'skipped_claim_ids': [u['id'] for u in units],
                     'method': 'not_run_due_review_output_limit', 'calls': 0, 'max_calls': None, 'tiles':0}
     else:
-        differences, coverage = reconcile([u for u in units if not u.get('performance_scope_warning')],
+        differences, coverage = reconcile([u for u in units if not u.get('performance_scope_warning')
+                                          and not (u.get('absence_claim') and not u['candidate_tags'])],
                                           cfg, llm, tracker=tracker)
     scope_claims = [u['id'] for u in units if u.get('performance_scope_warning')]
     if scope_claims:
         coverage['scope_warning_claim_ids'] = scope_claims
+    ungrounded = [u['id'] for u in units if u.get('absence_claim') and not u['candidate_tags']]
+    if ungrounded:
+        coverage['ungrounded_absence_claim_ids'] = ungrounded
     pending = sum(u['status'] != 'machine_supported' for u in units)
     return {'version': 2, 'protocol': 'source_selection', 'status': ('needs_review' if pending else 'machine_supported') if units else 'no_claims',
             'passed': bool(units) and not pending and coverage['complete'], 'items': units, 'differences': differences,

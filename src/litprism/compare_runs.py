@@ -26,7 +26,7 @@ LEGACY_REPORTS = """
 def comparison_binding(kb, cfg, client, ids, aspects):
     manifest, runtime = binding(kb, cfg, client, ids[0], False)
     hashes = [manifest.pop('source_hash')] + [source_binding(kb, pid) for pid in ids[1:]]
-    manifest.update(protocol='compare-v1', ids=ids, aspects=aspects, sources=hashes)
+    manifest.update(protocol='compare-v2-scoped-clauses', ids=ids, aspects=aspects, sources=hashes)
     return manifest, runtime
 
 

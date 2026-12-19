@@ -7,6 +7,58 @@ from litprism.config import Config
 from litprism.semantics import make_units, review_units
 
 
+@pytest.mark.parametrize('text,positive', [
+    ('下游适配不同：D1 的已提供材料未说明通过增加一个输出层微调所有预训练参数；D2 报告仅增加一个输出层并微调所有参数 [P2 p.1][P30 p.3]。', 1),
+    ('预训练任务不同：D2 使用 MLM（15% mask，80/10/10）与 NSP（50% IsNext/NotNext）[P42 p.4][P44 p.4][P46 p.4]；D1 的已提供材料未说明预训练任务。', 0),
+])
+@pytest.mark.parametrize('wrong_paper', [False, True])
+def test_comparison_keeps_absence_separate_from_cited_claim(text, positive, wrong_paper):
+    import json
+
+    from litprism.semantics import run_review, supported_fields
+
+    excerpts = [dict(tag=tag, id=tag, paper_id=doc, document_tag=doc, page=1, text='source '+tag)
+                for tag, doc in [('P1', 'D1'), ('P2', 'D2'), ('P30', 'D2'), ('P42', 'D2'),
+                                 ('P44', 'D2'), ('P46', 'D2')]]
+
+    class Reviewer:
+        supports_semantic_review = True
+
+        def chat_json(self, messages, task):
+            assert task == 'semantic_review'
+            claim, = json.loads(messages[-1]['content'])['claims']
+            assert claim['document_scope'] == 'D2' and '未说明' not in claim['text']
+            assert 'P1' not in claim['candidate_sources']
+            tag = 'P1' if wrong_paper else claim['candidate_sources'][0]
+            return {'reviews': [{'id': claim['id'], 'verdict': 'supported',
+                                 'reason': 'controlled fixture', 'evidence': [tag]}]}
+
+    fields = [('divergence', text, ['P1', 'P2'])]
+    report = run_review([(fields, excerpts)], excerpts, Config(), Reviewer(), comparison=True)
+    assert len(report['items']) == 2
+    claim = report['items'][positive]
+    absence = report['items'][1-positive]
+    assert absence['document_scope'] == 'D1' and absence['status'] == 'needs_review'
+    assert not absence['candidate_tags'] and not absence['quotes']
+    assert report['coverage']['ungrounded_absence_claim_ids'] == [absence['id']]
+    assert claim['status'] == ('needs_review' if wrong_paper else 'machine_supported')
+    published = supported_fields(report).get('divergence', '')
+    assert '未说明' not in published and bool(published) == (not wrong_paper)
+
+
+@pytest.mark.parametrize('text', [
+    'D1 未说明训练目标；该模型采用 MLM [P2]。',
+    'D1 未说明训练目标；D2 采用 MLM [P1][P2]。',
+    'D1 使用注意力；D2 采用 MLM [P2]。',
+    'D1 未说明训练目标；D1 采用 MLM [P1]。',
+    '若训练目标不同：D1 未说明训练目标；D2 采用 MLM [P2]。',
+])
+def test_ambiguous_or_shared_comparison_evidence_stays_together(text):
+    excerpts = [dict(tag='P'+n, id=n, document_tag='D'+n, paper_id=n, text='excerpt') for n in '12']
+    item, = make_units([('divergence', text, [])], excerpts, 1, comparison=True)
+    assert item['text'] == text
+
+
 @pytest.mark.parametrize('verdict,tags,expected', [
     ('contradicted', ['P5'], 'needs_review'),
     ('contradicted', ['P1', 'P5'], 'needs_review'),
