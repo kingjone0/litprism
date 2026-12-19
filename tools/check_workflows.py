@@ -28,6 +28,7 @@ class AcceptanceModel:
     supports_semantic_review = True
     durable_failed = False
     reading_failed = False
+    compare_failed = False
 
     def chat_json(self, messages, *, task=None):
         if task == 'qa' and 'partialreplymarker' in str(messages):
@@ -81,6 +82,9 @@ class AcceptanceModel:
         if task == 'semantic_cross_review':
             return {'differences': []}
         if task == 'semantic_review':
+            if getattr(self, 'comparing', False) and not AcceptanceModel.compare_failed:
+                AcceptanceModel.compare_failed = True
+                raise TimeoutError('离线对比复核中断')
             request = json.loads(messages[-1]['content'])
             return {'reviews': [{'id': c['id'], 'verdict': 'needs_review' if '待核查' in c['text'] else 'supported',
                                  'reason': '离线流程桩：仅验收审核交互，不验证学术质量。',
@@ -114,6 +118,7 @@ class AcceptanceModel:
         if task == 'concepts':
             return {'concepts': [{'term': 'alphatopic', 'definition': '用于离线验收的原文描述 [P1 p.1]', 'category': '方法'}]}
         if task == 'compare':
+            self.comparing = True
             return {'summary': '用于离线验收的原文描述 [P1 p.1]', 'dimensions': [],
                     'convergence': ['共同描述 [P1 p.1]'], 'divergence': [],
                     'evidence_map': [{'claim': '共同描述', 'sources': ['P1 p.1']}]}

@@ -1236,6 +1236,8 @@ def create_app(cfg: Config) -> FastAPI:
     register_qa_reviews(app, kb)
     from ..tasks import register_tasks
     register_tasks(app)
+    from .compare_run_routes import register_compare_runs
+    register_compare_runs(app, kb, cfg, task_llm, citation_sources)
     from .analysis_run_routes import register_analysis_runs
     register_analysis_runs(app, kb, cfg, task_llm)
     from .chat_run_routes import register_chat_runs

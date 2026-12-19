@@ -1341,7 +1341,7 @@ mod tests {
     #[test]
     fn test_stats_collections_annotations_and_rename() {
         let (_tmp, kb) = open_temp_kb();
-        assert_eq!(kb.schema_version().unwrap(), 17);
+        assert_eq!(kb.schema_version().unwrap(), crate::schema::SCHEMA_VERSION);
         assert_eq!(kb.stats().unwrap()["papers"], 0);
 
         let col1 = kb.create_collection("ML", None, 0).unwrap();

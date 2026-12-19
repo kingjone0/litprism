@@ -89,7 +89,7 @@ def _database_content(path):
     con = _read_db(path)
     try:
         version = con.execute('PRAGMA user_version').fetchone()[0]
-        if version != schema.SCHEMA_VERSION:
+        if version not in (17, schema.SCHEMA_VERSION):
             raise BackupError(f'备份 schema v{version} 与当前 v{schema.SCHEMA_VERSION} 不同，请使用匹配版本恢复。')
         if con.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
             raise BackupError('数据库完整性检查失败。')
@@ -100,6 +100,9 @@ def _database_content(path):
             raise BackupError('备份含当前应用不支持的视图或触发器。')
         tables = {r[1] for r in objects if r[0] == 'table' and not r[1].startswith('sqlite_')}
         expected = _expected_tables()
+        if version == 17:
+            expected.pop('compare_run_calls')
+            expected.pop('compare_runs')
         if tables != set(expected):
             raise BackupError('数据库必需表不完整或含未知表。')
         stats = {}

@@ -335,7 +335,6 @@ async function downloadApi(path, filename, body) {
 
 async function refreshLibrary() {
   S.libraryRevision = (S.libraryRevision || 0) + 1;
-  S.compareKey = null;
   S.comparison = null;
   S.compareSources = [];
   S.status = await api('/api/status');
@@ -452,33 +451,114 @@ async function importFiles(files) {
   finally { button.disabled = false; $('#importFiles').value = ''; }
 }
 
-async function loadComparison() {
+const comparisonStates = {
+  queued: '等待执行', running: '进行中', cancelling: '正在取消', completed: '已完成',
+  failed: '已中断', interrupted: '已中断', needs_retry: '待重试', cancelled: '已取消', stale: '已失效',
+};
+
+function comparisonRow(item) {
+  const label = item.active ? '查看进度' : item.status === 'completed' ? '查看结果' : '查看详情';
+  return `<div class="compare-history-row">
+    <div><strong>${esc(item.titles.join(' · '))}</strong>
+    <p>${esc([comparisonStates[item.status], materialTime(item.updated_at), item.model, ...(item.aspects || [])].filter(Boolean).join(' · '))}</p></div>
+    <button class="btn" data-open-comparison="${esc(item.id)}">${label}</button></div>`;
+}
+
+function showComparisonRecovery(box, item) {
+  const warning = item.outcome_unknown ? '上次调用结果和费用未知，重试可能重复计费。'
+    : item.retry_required ? '重试会重新发送失败的请求，可能产生费用。' : '';
+  box.innerHTML = `<div class="compare-history-row"><div>
+    <strong>${esc(item.titles.join(' · '))}</strong>
+    <p>${esc(item.stop_reason || '任务已中断，已完成的请求可以复用。')}</p>
+    ${warning ? `<p>${esc(warning)}</p>` : ''}</div>
+    <div class="row">
+      ${item.status === 'stale' ? '' : `<button class="btn primary" data-resume>${item.retry_required ? '确认重试' : '继续对比'}</button>`}
+      <button class="btn" data-restart>重新对比</button>
+    </div></div><p role="alert"></p>`;
+  const resume = $('[data-resume]', box);
+  if (resume) resume.onclick = () => loadComparison({item, resume:true});
+  $('[data-restart]', box).onclick = () => {
+    if (confirm('重新生成全部对比内容，可能产生新的费用。继续吗？')) loadComparison({item, restart:true});
+  };
+}
+
+async function loadComparison({item, resume, restart, offset = 0} = {}) {
   const box = $('#comparisonResult');
   const request = S.compareRequest = (S.compareRequest || 0) + 1;
-  const ids = [...S.selectedPapers];
-  if (ids.length < 2) {
-    box.innerHTML = emptyState({
-      icon: 'compare', title: '还没有可对比的文献',
-      desc: '在知识库勾选至少两篇，再回到这里对比。',
-      action: emptyCta('view:library', '去知识库勾选'),
-    });
-    return;
-  }
-  box.innerHTML = '<div class="insp-note">正在读取原文并对比，完成后检查引用…</div>';
-  const key = ids.toSorted().join(',');
-  if (S.compareKey !== key) {
-    const revision = S.libraryRevision || 0;
-    try {
-      const result = await runTask('compare', { refs: ids });
-      if (request !== S.compareRequest) return;
-      if (revision !== (S.libraryRevision || 0) || [...S.selectedPapers].sort().join(',') !== key) {
-        box.textContent = '文献已变化，请重新选择文献进行对比。';
+  const revision = S.libraryRevision || 0;
+  const current = () => S.activeView === 'compare' && request === S.compareRequest && revision === (S.libraryRevision || 0);
+  const selected = !item && S.compareSelection;
+  S.compareSelection = false;
+  S.comparison = null;
+  S.compareSources = [];
+  S.evidenceRef = null;
+  S.semanticRef = null;
+  S.semanticSources = {};
+  refreshInspector();
+  $('#btnComparisonList').hidden = !selected && !item;
+  box.innerHTML = `<p role="status">${selected || restart || resume ? '正在对比论文…' : '正在读取对比记录…'}</p>`;
+  try {
+    if (!item && !selected) {
+      const {items, has_more} = await api('/api/compare-runs?offset=' + offset);
+      if (!current()) return;
+      box.innerHTML = items.length ? items.map(comparisonRow).join('') : emptyState({
+        icon:'compare', title:'还没有对比记录', desc:'在知识库勾选至少两篇论文，然后点击对比。',
+        action:emptyCta('view:library', '去知识库勾选'),
+      });
+      for (const button of $$('[data-open-comparison]', box)) {
+        button.onclick = () => loadComparison({item:items.find(row => row.id === button.dataset.openComparison)});
+      }
+      if (offset || has_more) {
+        const pager = document.createElement('nav');
+        pager.className = 'row wrap library-pagination';
+        pager.setAttribute('aria-label', '对比记录分页');
+        pager.innerHTML = `<button class="btn" ${offset ? '' : 'disabled'}>上一页</button>
+          <span>第 ${Math.floor(offset / 50) + 1} 页</span>
+          <button class="btn" ${has_more ? '' : 'disabled'}>下一页</button>`;
+        pager.firstElementChild.onclick = () => loadComparison({offset:offset - 50});
+        pager.lastElementChild.onclick = () => loadComparison({offset:offset + 50});
+        box.appendChild(pager);
+      }
+      return;
+    }
+    let result;
+    if (selected || restart) {
+      const refs = selected ? [...S.selectedPapers] : item.refs;
+      const receipt = await api('/api/tasks', {method:'POST', body:{
+        operation:'compare', args:{refs, aspects:item?.aspects},
+      }});
+      item = {id:receipt.id, titles:refs.map(id => S.papers.find(p => p.id === id)?.title || id)};
+      result = await waitTask(item.id);
+    } else {
+      const path = '/api/compare-runs/' + encodeURIComponent(item.id);
+      if (item.status === 'completed') {
+        result = await api(path + '/result');
+      } else if (resume) {
+        await api(path + '/resume', {method:'POST', body:{retry_failed:item.retry_required}});
+        result = await waitTask(item.id);
+      } else {
+        const detail = await api(path);
+        if (!current()) return;
+        if (detail.active) result = await waitTask(item.id);
+        else if (detail.status === 'completed') result = await api(path + '/result');
+        else return showComparisonRecovery(box, {...item, ...detail});
+      }
+    }
+    if (!current()) return;
+    S.comparison = result;
+  } catch (error) {
+    if (!current()) return;
+    if (item && item.status !== 'completed') {
+      const detail = await api('/api/compare-runs/' + encodeURIComponent(item.id)).catch(() => null);
+      if (!current()) return;
+      if (detail && !detail.active && detail.status !== 'completed') {
+        showComparisonRecovery(box, {...item, ...detail});
+        if (resume) $('[role="alert"]', box).textContent = error.message;
         return;
       }
-      S.comparison = result;
     }
-    catch (error) { if (request === S.compareRequest) box.textContent = error.message; return; }
-    S.compareKey = key;
+    box.textContent = error.message;
+    return;
   }
   const r = S.comparison;
   S.compareSources = r.sources || [];
@@ -1333,7 +1413,11 @@ $('#btnImport').onclick = () => $('#importFiles').click();
 $('#importFiles').onchange = e => importFiles([...e.target.files]);
 $('#collectionFilter').onchange = () => loadLibrary();
 $('#btnCollection').onclick = () => manageCollections().catch(e => toast(e.message, true));
-$('#btnCompareSelected').onclick = () => { S.compareKey = null; openView('compare'); };
+$('#btnCompareSelected').onclick = () => { S.compareSelection = true; openView('compare'); };
+$('#btnCompareHistory').onclick = () => { S.compareSelection = false; openView('compare'); };
+$('#btnComparisonList').onclick = () => {
+  if (confirmReviewLeave()) loadComparison();
+};
 $('#btnAddMemory').onclick = () => editMemory();
 let convSearchTimer;
 $('#convSearch').oninput = () => { clearTimeout(convSearchTimer); convSearchTimer = setTimeout(() => loadSidebar(), 250); };

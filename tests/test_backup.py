@@ -78,6 +78,26 @@ def rewrite_zip(archive, change):
             z.writestr(name, data)
 
 
+def test_v17_backup_is_checked_before_migration_on_first_open(library, tmp_path):
+    cfg, kb, pid, *_ = library
+    with kb.tx() as con:
+        con.execute('DROP TABLE compare_run_calls')
+        con.execute('DROP TABLE compare_runs')
+        con.execute('PRAGMA user_version=17')
+    archive, first = snapshot(library, tmp_path)
+    assert backup.inspect_backup(archive) == first
+    result = backup.restore_backup(archive, tmp_path/'restored', current_root=cfg.data_path)
+    assert backup._database_content(tmp_path/'restored/litprism.db')['schema_version'] == 17
+    restored = KnowledgeBase(load_config(result['config_path']))
+    try:
+        assert restored.get_paper(pid)
+        assert restored._con.execute('SELECT count(*) FROM compare_runs').fetchone()[0] == 0
+        assert restored._con.execute('PRAGMA user_version').fetchone()[0] == backup.schema.SCHEMA_VERSION
+    finally:
+        restored.close()
+    assert kb._con.execute('PRAGMA user_version').fetchone()[0] == 17
+
+
 def test_export_restore_export_preserves_all_logical_content(library, tmp_path):
     cfg, kb, pid, old, payload = library
     archive, first = snapshot(library, tmp_path)

@@ -90,10 +90,15 @@ def register_tasks(app):
         op, args = req.get('operation'), req.get('args') or {}
         if not isinstance(args, dict):
             raise HTTPException(400, '任务参数必须是对象。')
+        if op == 'compare':
+            try:
+                request = CompareReq(**args)
+            except ValueError as exc:
+                raise HTTPException(400, '请提供有效的论文列表和对比维度。') from exc
+            return app.state.start_comparison(request)
         operations = {
             'chat': lambda: endpoint('/api/chat/{conv_id}')(args['conv_id'], args.get('request') or {}),
             'analyze': lambda: endpoint('/api/analyze/{paper_id}')(args['paper_id'], force=True),
-            'compare': lambda: endpoint('/api/compare')(CompareReq(**args)),
             'skill': lambda: endpoint('/api/skills/{skill_id}/run')(args['skill_id'], args.get('request') or {}),
             'batch': lambda: endpoint('/api/library/batch')(args),
         }
@@ -122,8 +127,12 @@ def register_tasks(app):
 
     @app.get('/api/tasks/{tid}')
     def task_status(tid: str):
+        if tid.startswith('cp_'):
+            return app.state.comparison_status(tid)
         return {k: v for k, v in manager.get(tid).copy().items() if k != 'cancel'}
 
     @app.post('/api/tasks/{tid}/cancel')
     def cancel_task(tid: str):
+        if tid.startswith('cp_'):
+            return {'status': app.state.cancel_comparison(tid), 'note': '当前请求结束后停止，保留已完成的对比进度。'}
         return {'status': manager.cancel(tid), 'note': '当前远端请求返回后停止；已完成导入不撤销。'}

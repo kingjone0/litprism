@@ -328,7 +328,7 @@ pub fn verify_database_readonly(path: &Path) -> Result<DatabaseContentReport, Ba
     let version: i64 = con
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|_| BackupError::Validation("不是完整有效的 LitPrism 数据库。".into()))?;
-    if version != SCHEMA_VERSION {
+    if version != 17 && version != SCHEMA_VERSION {
         return Err(BackupError::Validation(format!(
             "备份 schema v{version} 与当前 v{SCHEMA_VERSION} 不同，请使用匹配版本恢复。"
         )));
@@ -376,7 +376,11 @@ pub fn verify_database_readonly(path: &Path) -> Result<DatabaseContentReport, Ba
         .filter(|(t, n, _, _)| t == "table" && !n.starts_with("sqlite_"))
         .map(|(_, n, _, _)| n.clone())
         .collect();
-    let expected = expected_tables()?;
+    let mut expected = expected_tables()?;
+    if version == 17 {
+        expected.remove("compare_run_calls");
+        expected.remove("compare_runs");
+    }
     let expected_names: BTreeSet<String> = expected.keys().cloned().collect();
     if tables != expected_names {
         return Err(BackupError::Validation("数据库必需表不完整或含未知表。".into()));

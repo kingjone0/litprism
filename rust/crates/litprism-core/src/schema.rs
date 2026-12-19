@@ -1,4 +1,4 @@
-//! SQLite Schema v1..v17 idempotent migrations — single source of truth aligned 1:1
+//! SQLite Schema v1..v18 idempotent migrations — single source of truth aligned 1:1
 //! with Python `src/litprism/schema.py` and `src/litprism/materials.py`.
 
 use rusqlite::{params, Connection};
@@ -6,7 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 #[derive(Debug, Error)]
 pub enum SchemaError {
@@ -796,6 +796,23 @@ fn migrate_v17(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA_V17)
 }
 
+fn migrate_v18(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(r#"
+CREATE TABLE IF NOT EXISTS compare_runs (
+    id TEXT PRIMARY KEY, binding TEXT NOT NULL, status TEXT NOT NULL,
+    stage TEXT, stop_reason TEXT, result_id TEXT UNIQUE REFERENCES semantic_runs(id),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS compare_run_calls (
+    run_id TEXT NOT NULL REFERENCES compare_runs(id), step INTEGER NOT NULL,
+    attempt INTEGER NOT NULL, task TEXT NOT NULL, request_hash TEXT NOT NULL,
+    status TEXT NOT NULL, response TEXT, usage TEXT, error_type TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, request_settings TEXT,
+    PRIMARY KEY(run_id, step, attempt)
+);
+"#)
+}
+
 struct Migration {
     version: i64,
     description: &'static str,
@@ -820,6 +837,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { version: 15, description: "知识来源依赖与本轮外部证据授权", apply: migrate_v15 },
     Migration { version: 16, description: "阅读标注：原文摘录与批注", apply: migrate_v16 },
     Migration { version: 17, description: "原始附件逐版本保管（内容寻址原件库）", apply: migrate_v17 },
+    Migration { version: 18, description: "多篇对比运行与逐次调用记录", apply: migrate_v18 },
 ];
 
 pub fn current_version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -872,10 +890,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_fresh_schema_is_v17_and_idempotent() {
+    fn test_fresh_schema_is_current_and_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
         let first = init_schema(&conn).unwrap();
-        assert_eq!(first.len(), 17);
+        assert_eq!(first.len(), SCHEMA_VERSION as usize);
         assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
 
         let second = init_schema(&conn).unwrap();

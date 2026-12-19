@@ -770,6 +770,17 @@ details.card > summary::before,
   color: var(--text-2);
 }
 .comparison-actions > :first-child { margin-inline-end: auto; }
+.compare-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  align-items: center;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.compare-history-row > div:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.compare-history-row p { color: var(--text-2); font-size: 13px; margin: 5px 0 0; }
+.compare-history-row .row { flex-wrap: wrap; }
 .comparison-scroll-hint { display: none; color: var(--text-2); font-size: 12px; }
 @media (max-width: 700px) { .comparison-scroll-hint { display: block; } }
 .comparison-table-scroll {

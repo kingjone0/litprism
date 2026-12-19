@@ -106,6 +106,7 @@ try {
             <input type="file" id="importFiles" accept=".pdf,.docx,.html,.htm,.txt,.md,.tex" multiple hidden>
             <select class="select" id="collectionFilter" aria-label="按分组筛选"><option value="">全部分组</option></select>
             <button class="btn" id="btnCollection">管理分组</button>
+            <button class="btn" id="btnCompareHistory">对比记录</button>
             <span class="spacer"></span>
             <div class="tool-group" role="group" aria-label="对所选文献的批量操作">
               <span class="tool-group-label">对所选</span>
@@ -166,8 +167,12 @@ try {
 
         <section class="pane" data-pane="compare">
           <div class="page-head">
-            <div class="page-title">多篇对比</div>
-            <div class="page-sub">按维度并列阅读所选论文的结论与来源。</div>
+            <div class="row">
+              <h1 class="page-title">多篇对比</h1>
+              <span class="spacer"></span>
+              <button class="btn" id="btnComparisonList">对比记录</button>
+              <button class="btn" data-empty-action="view:library">返回知识库</button>
+            </div>
           </div>
           <div id="comparisonResult"></div>
         </section>

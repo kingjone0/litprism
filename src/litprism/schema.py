@@ -678,6 +678,23 @@ def _migrate_v17(conn):
     """)
 
 
+def _migrate_v18(conn):
+    conn.executescript("""
+CREATE TABLE IF NOT EXISTS compare_runs (
+    id TEXT PRIMARY KEY, binding TEXT NOT NULL, status TEXT NOT NULL,
+    stage TEXT, stop_reason TEXT, result_id TEXT UNIQUE REFERENCES semantic_runs(id),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS compare_run_calls (
+    run_id TEXT NOT NULL REFERENCES compare_runs(id), step INTEGER NOT NULL,
+    attempt INTEGER NOT NULL, task TEXT NOT NULL, request_hash TEXT NOT NULL,
+    status TEXT NOT NULL, response TEXT, usage TEXT, error_type TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, request_settings TEXT,
+    PRIMARY KEY(run_id, step, attempt)
+);
+""")
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "基础表：papers / chunks / chunks_fts / analyses / concepts / relations / verify_log / meta", _migrate_v1),
     Migration(2, "会话 / 压缩 / 记忆 / 白名单 / 交付物 / 提供商 / MCP / OCR", _migrate_v2),
@@ -696,6 +713,7 @@ MIGRATIONS: list[Migration] = [
     Migration(15, '知识来源依赖与本轮外部证据授权', _migrate_v15),
     Migration(16, '阅读标注：原文摘录与批注', _migrate_v16),
     Migration(17, '原始附件逐版本保管（内容寻址原件库）', _migrate_v17),
+    Migration(18, '多篇对比运行与逐次调用记录', _migrate_v18),
 ]
 
 SCHEMA_VERSION: int = max(m.version for m in MIGRATIONS)

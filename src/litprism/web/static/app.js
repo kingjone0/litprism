@@ -584,7 +584,6 @@ async function loadSidebar({ moreConversations = false } = {}) {
   }
   if (papers.status === 'fulfilled') {
     if (S.selectedPapers) S.selectedPapers = new Set([...S.selectedPapers].filter(id => S.papers.some(p => p.id === id)));
-    S.compareKey = null;
   }
   syncBatchActions();
   let error = $('#sidebarReadError');
@@ -3132,7 +3131,6 @@ function renderModelSelector() {
       if (!result.ok) throw new Error('模型未能切换');
       switched = true;
       S.activeModel = { provider_id: pid, model: mid };
-      S.compareKey = null;
       S.modelFeedback = {message:`已切换到 ${mid}`,error:false};
     } catch (error) {
       S.activeModel = previous;
@@ -3148,7 +3146,6 @@ function renderModelSelector() {
       } else if (switched) S.modelFeedback.message=`已切换；当前模型为 ${S.activeModel.model || '默认模型'}`;
     } catch (_) { S.modelFeedback.message += switched ? '；模型目录暂未刷新。' : '；未能读取当前模型，显示上次确认值。'; }
     if (switched) {
-      S.compareKey = null;
       try { S.status = await api('/api/status'); }
       catch (_) { S.modelFeedback.message += '；运行状态暂未刷新。'; }
       if (S.activeConv) await loadInspectorContext();

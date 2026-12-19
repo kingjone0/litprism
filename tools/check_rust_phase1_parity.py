@@ -5,9 +5,9 @@ the local release manifest, without overriding its bundled sidecar path.
 
 Runs in an isolated temp directory (never touches user LITPRISM_HOME).
 Verifies:
-  1. SQLite schema v17 exact table/column parity + Python N08 backup validator on Rust-built DB.
+  1. SQLite schema exact table/column parity + Python N08 backup validator on Rust-built DB.
   2. Windows DPAPI cross-language decrypt (Python SecretStore -> Rust SecretStore via /api/providers).
-  3. Populated v17 DB HTTP API parity (auth 401/200, status, papers, catalog, detail, text,
+  3. Populated DB HTTP API parity (auth 401/200, status, papers, catalog, detail, text,
      materials, reading, annotations CRUD+export, rename, trash+restore, collections+cycle,
      conversations, config validation guards).
   4. Real LitPrism Web UI (src/litprism/web/static/) loaded from Rust axum server via headless
@@ -291,7 +291,7 @@ def check_api_dpapi_and_ui_parity(server_exe: Path) -> dict:
             assert st == 401
             st, status = http_json(f"{base}/api/status", token=tok)
             assert st == 200
-            assert status["schema_version"] == 17
+            assert status["schema_version"] == py_schema.SCHEMA_VERSION
             assert status["backend"] == "rust"
             for key in ("papers", "chunks", "analyses", "concepts", "relations", "verifications"):
                 assert status["stats"][key] == py_stats[key], f"stats.{key}: {status['stats'][key]} != {py_stats[key]}"

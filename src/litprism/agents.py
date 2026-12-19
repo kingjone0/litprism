@@ -402,7 +402,7 @@ class CompareAgent:
         self.cfg = getattr(llm, 'runtime_config', cfg)
         self.llm = llm
 
-    def compare(self, refs: list[str], *, aspects: list[str] | None = None) -> dict:
+    def resolve_papers(self, refs: list[str]) -> list[dict]:
         papers = []
         missing = []
         seen = set()
@@ -418,6 +418,10 @@ class CompareAgent:
             raise ValueError(f"所选论文不存在或无法识别，请重新选择：{missing}")
         if len(papers) < 2:
             raise ValueError(f"需要至少 2 篇不同的可识别论文，当前识别到 {len(papers)} 篇。")
+        return papers
+
+    def compare(self, refs: list[str], *, aspects: list[str] | None = None, finalize=None) -> dict:
+        papers = self.resolve_papers(refs)
 
         from .comparison import check_comparison, source_issues
         from .evidence import require_citable
@@ -499,18 +503,26 @@ class CompareAgent:
         if issues:
             data = {k: v for k, v in data.items() if k.startswith('_')}
             data['summary'] = '引用校验未通过，已阻止展示无法回溯的对比结论。'
-        if data.get('_semantic_review', {}).get('status') not in (None, 'not_run'):
+        reviewed = data.get('_semantic_review', {}).get('status') not in (None, 'not_run')
+        if reviewed or finalize is not None:
             import json
             import uuid
 
             from .knowledge import now
-            data['_semantic_run_id'] = 'sm_'+uuid.uuid4().hex[:12]
+            result_id = 'sm_'+uuid.uuid4().hex[:12]
+            if reviewed:
+                data['_semantic_run_id'] = result_id
             with self.kb.tx() as con:
                 changed = source_issues(self.kb, excerpts)
                 if changed:
                     raise ValueError('；'.join(changed))
+                if finalize is not None:
+                    finalize(data)
                 con.execute('INSERT INTO semantic_runs VALUES (?,?,?,?)',
-                            (data['_semantic_run_id'], '跨论文对比', json.dumps(data, ensure_ascii=False), now()))
+                            (result_id, '跨论文对比', json.dumps(data, ensure_ascii=False), now()))
+                if finalize is not None:
+                    con.execute("UPDATE compare_runs SET status='completed',result_id=?,updated_at=? WHERE id=?",
+                                (result_id, now(), data['_compare_run_id']))
         return data
 
 

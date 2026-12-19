@@ -51,6 +51,29 @@ const path = require('node:path');
 
     // 对比 → 保存 → 预览 → 下载归档，均走真实守卫。
     await page.locator('#btnCompareSelected').click();
+    await expect(page.locator('[data-resume]')).toHaveText('确认重试');
+    await page.reload();
+    await page.locator('#btnCompareHistory').click();
+    await expect(page.locator('[data-open-comparison]')).toHaveCount(1);
+    await expect(page.locator('#comparisonResult')).toContainText('已中断');
+    if (process.env.LITPRISM_UI_OUTPUT) {
+      fs.mkdirSync(process.env.LITPRISM_UI_OUTPUT, {recursive:true});
+      await page.screenshot({path:path.join(process.env.LITPRISM_UI_OUTPUT, 'compare-history.png'), animations:'disabled'});
+    }
+    await page.locator('[data-open-comparison]').click();
+    await expect(page.locator('[data-resume]')).toHaveText('确认重试');
+    await page.evaluate(() => {S.theme='paper-dark';applyTheme();});
+    await page.setViewportSize({width:390,height:780});
+    if (process.env.LITPRISM_UI_OUTPUT) {
+      await page.screenshot({path:path.join(process.env.LITPRISM_UI_OUTPUT, 'compare-retry-dark.png'), animations:'disabled'});
+    }
+    await page.locator('[data-resume]').click();
+    await expect(page.locator('#btnSaveComparison')).toBeVisible();
+    await page.setViewportSize({width:1360,height:880});
+    await page.evaluate(() => {S.theme='paper';applyTheme();});
+    await page.locator('#btnComparisonList').click();
+    await expect(page.locator('[data-open-comparison]')).toHaveText('查看结果');
+    await page.locator('[data-open-comparison]').click();
     await expect(page.locator('#btnSaveComparison')).toBeVisible();
     await expect(page.locator('#comparisonResult')).toContainText('一致点');
     await expect(page.locator('#comparisonResult')).toContainText('结论与证据映射');

@@ -63,9 +63,7 @@ def _analysis_hash(kb, pid):
     return payload_hash((kb.get_analysis(pid) or {}).get('payload') or {})
 
 
-def binding(kb, cfg, client, pid, with_concepts, semantic_review=True):
-    from .config import config_to_dict
-    from .providers import apply_active_window
+def source_binding(kb, pid):
     paper = kb.get_paper(pid)
     if not paper or paper.get('deleted_at'):
         raise RunConflict('论文不存在或已回收，不能恢复。')
@@ -73,11 +71,18 @@ def binding(kb, cfg, client, pid, with_concepts, semantic_review=True):
         require_citable(paper.get('verify_level'))
     except ValueError as exc:
         raise RunConflict('来源已不可引用，不能恢复。') from exc
-    cfg = copy.deepcopy(getattr(client, 'runtime_config', cfg))
-    apply_active_window(cfg, kb)
     chunks = kb.get_chunks(pid)
     source = {'paper': {k: paper.get(k) for k in ('id', 'title', 'authors', 'year', 'abstract', 'doi', 'url', 'current_material_id', 'material_level')},
               'chunks': [{k: c.get(k) for k in ('id', 'page', 'section', 'text')} for c in chunks]}
+    return payload_hash(source)
+
+
+def binding(kb, cfg, client, pid, with_concepts, semantic_review=True):
+    from .config import config_to_dict
+    from .providers import apply_active_window
+    source_hash = source_binding(kb, pid)
+    cfg = copy.deepcopy(getattr(client, 'runtime_config', cfg))
+    apply_active_window(cfg, kb)
     settings = getattr(client, 'cfg', cfg.llm)
     # Persist hashes of complete endpoint/settings; never plaintext credentials.
     params = {k: getattr(settings, k, None) for k in ('provider', 'model', 'base_url', 'temperature', 'max_tokens', 'timeout', 'json_mode',
@@ -99,7 +104,7 @@ def binding(kb, cfg, client, pid, with_concepts, semantic_review=True):
     root = Path(__file__).parent
     files = sorted(root.rglob('*.py'))
     code = [(p.relative_to(root).as_posix(), p.read_bytes().hex()) for p in files]
-    manifest = {'version': PIPELINE_VERSION, 'source_hash': payload_hash(source),
+    manifest = {'version': PIPELINE_VERSION, 'source_hash': source_hash,
                 'settings_hash': payload_hash(params), 'pipeline_hash': payload_hash(code),
                 'model': getattr(client, 'name', 'unknown'), 'with_concepts': with_concepts,
                 'semantic_review': bool(semantic_review),
@@ -145,21 +150,34 @@ def _run_lock(kb, rid, *, prefix='ar_', directory='analysis-run-locks'):
         handle.close()
 
 
-class AnalysisRuns:
+class RunJournal:
+    calls_table = 'analysis_run_calls'
+
     def __init__(self, kb):
         self.kb = kb
 
+    def calls(self, rid):
+        with self.kb._tx_lock:
+            return [dict(r) for r in self.kb._con.execute(
+                f'SELECT * FROM {self.calls_table} WHERE run_id=? ORDER BY step,attempt', (rid,))]
+
+    def usage(self, rid, only_semantic=False):
+        tracker = UsageTracker()
+        for call in self.calls(rid):
+            if only_semantic and not call['task'].startswith('semantic_'):
+                continue
+            tracker.add(json.loads(call['usage']) if call['usage'] else None, task=call['task'],
+                        failed=call['status'] != 'succeeded')
+        return tracker.to_dict()
+
+
+class AnalysisRuns(RunJournal):
     def row(self, rid):
         with self.kb._tx_lock:
             row = self.kb._con.execute('SELECT * FROM analysis_runs WHERE id=?', (rid,)).fetchone()
         if not row:
             raise KeyError('分析运行不存在。')
         return dict(row)
-
-    def calls(self, rid):
-        with self.kb._tx_lock:
-            return [dict(r) for r in self.kb._con.execute(
-                'SELECT * FROM analysis_run_calls WHERE run_id=? ORDER BY step,attempt', (rid,))]
 
     def create(self, cfg, client, pid, limits=None, with_concepts=True, semantic_review=True):
         if type(with_concepts) is not bool:
@@ -183,15 +201,6 @@ class AnalysisRuns:
         with self.kb.tx() as con:
             con.execute('UPDATE analysis_runs SET '+','.join(k+'=?' for k in values)+' WHERE id=?',
                         (*values.values(), rid))
-
-    def usage(self, rid, only_semantic=False):
-        tracker = UsageTracker()
-        for call in self.calls(rid):
-            if only_semantic and not call['task'].startswith('semantic_'):
-                continue
-            tracker.add(json.loads(call['usage']) if call['usage'] else None, task=call['task'],
-                        failed=call['status'] != 'succeeded')
-        return tracker.to_dict()
 
     def detail(self, rid):
         row = self.row(rid)
@@ -316,13 +325,13 @@ class JournalClient:
         # 预算不再是闸门：只统计用量，不因阶段次数停止（模型窗口已知后由内容决定能跑多少）。
         timestamp = now()
         with self.store.kb.tx() as con:
-            con.execute('INSERT INTO analysis_run_calls (run_id,step,attempt,task,request_hash,status,response,usage,error_type,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            con.execute(f'INSERT INTO {self.store.calls_table} (run_id,step,attempt,task,request_hash,status,response,usage,error_type,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                         (self.rid, self.step, attempt, task, digest, 'started', None, None, None, timestamp, timestamp))
         self.store.update(self.rid, stage=task)
         try:
             self.client.last_usage = None
             response = self.client.chat_json(messages, task=task)
-            serialized = _json(response)
+            serialized = json.dumps(response, ensure_ascii=False)
         except Exception as exc:
             from .llm import safe_failure
             self.last_failure = safe_failure(exc)
@@ -368,7 +377,7 @@ class JournalClient:
                 elif numeric(value):
                     usage[key] = value
         with self.store.kb.tx() as con:
-            con.execute('UPDATE analysis_run_calls SET status=?,response=?,usage=?,error_type=?,updated_at=?,request_settings=? '
+            con.execute(f'UPDATE {self.store.calls_table} SET status=?,response=?,usage=?,error_type=?,updated_at=?,request_settings=? '
                         'WHERE run_id=? AND step=? AND attempt=?',
                         (status, response, _json(usage) if usage is not None else None, error, now(), _json(safe_settings),
                          self.rid, self.step, attempt))
