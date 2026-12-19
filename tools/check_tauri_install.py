@@ -11,15 +11,14 @@ import winreg
 from contextlib import closing
 from pathlib import Path
 
+from check_packaged_business import Study, backend, check_business, verify_study
 from check_rust_phase1_parity import ROOT, check_installed_desktop
-from check_packaged_business import check_business
 
 sys.path.insert(0, str(ROOT / "packaging"))
 import release_tauri
 
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitPrism"
 HOME = Path(os.environ["LOCALAPPDATA"]) / "LitPrism"
-DATABASE = HOME / "data/litprism.db"
 CONFIG = HOME / "config/config.yaml"
 
 
@@ -31,13 +30,18 @@ def registered_dir() -> Path | None:
         return None
 
 
-def check_retention(config_hash: str) -> None:
+def check_retention(config_hash: str, study: Study) -> None:
     assert release_tauri.sha256(CONFIG) == config_hash
-    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)) as database:
-        assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert database.execute(
-            "SELECT title FROM conversations WHERE id='ci_retention'"
-        ).fetchone() == ("保留会话",)
+    for root in (HOME / "data", HOME / "restored"):
+        db = root / "litprism.db"
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as database:
+            assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert not database.execute("PRAGMA foreign_key_check").fetchall()
+            assert database.execute("SELECT status FROM chat_runs WHERE id=?", (study.chat,)).fetchone() == ("completed",)
+            assert database.execute("SELECT status FROM compare_runs WHERE id=?", (study.comparison,)).fetchone() == ("completed",)
+            assert database.execute("SELECT status FROM evidence_sources WHERE id=?", (study.knowledge,)).fetchone() == ("manual_confirmed",)
+        for paper in study.papers:
+            assert release_tauri.sha256(root / "attachments" / paper.digest[:2] / paper.digest) == paper.digest
 
 
 def uninstall(directory: Path, shortcuts: list[Path]) -> None:
@@ -79,16 +83,18 @@ def main() -> None:
             assert all(path.is_file() for path in shortcuts), shortcuts
             report = check_installed_desktop(directory, default_home=HOME)
             print(json.dumps(report, ensure_ascii=False), flush=True)
-            check_business(directory)
             if directory == HOME:
+                study = check_business(directory, runner_home=HOME)
                 config_hash = release_tauri.sha256(CONFIG)
-                with closing(sqlite3.connect(DATABASE)) as database:
-                    database.execute("INSERT INTO conversations(id,title) VALUES ('ci_retention','保留会话')")
-                    database.commit()
-            check_retention(config_hash)
+            else:
+                with backend(directory / 'sidecar/litprism-sidecar.exe', HOME, data=HOME / 'restored') as api:
+                    verify_study(api, study)
+                print('Reinstall reopened the original study through the saved data directory setting', flush=True)
+                check_business(directory)
+            check_retention(config_hash, study)
         finally:
             uninstall(directory, shortcuts)
-        check_retention(config_hash)
+        check_retention(config_hash, study)
         print("Uninstall verified: shortcuts, registration, binaries removed; database and config retained", flush=True)
 
 
