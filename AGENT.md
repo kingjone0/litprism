@@ -112,6 +112,8 @@ arXiv 走官方直链；其余文献按顺序查**合法开放副本**：
 
 ## 打包
 
+Tauri Windows x64 使用独立的 Python 3.13.14 虚拟环境，执行 `python -m pip install --only-binary=:all: -r packaging/requirements-tauri.txt`。与 CI 对齐 Node 24.22.1、Rust 1.99.1 和仓库 Cargo.lock。使用该环境的 Python 执行 `packaging/release_tauri.py`，核对清单的 `environment.packages_sha256`。升级依赖要同步检查本地和 GitHub Windows 安装测试。正式候选包应完整重建并执行冒烟验证。
+
 Electron 正式发布使用 `python packaging/release.py`（sidecar → 冒烟 → 安装包 → 校验）。实验脚本 `packaging/release_tauri.py` 用于 Tauri 路线 B。保留同批 release 外壳和清单，用 `python tools/check_rust_phase1_parity.py --installed-dir "<安装或解包目录>"` 校验资源与启动路径，注明实际测试方式。
 **不要手工跑 `build.py` + `electron-builder`**——产物落后代码已经因此发生过两次；
 脚本会在冒烟里确认打包件建出的库是当前 schema，并校验安装包内 sidecar 与 `packaging/dist` 哈希相同。
