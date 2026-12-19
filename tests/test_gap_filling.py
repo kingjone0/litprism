@@ -159,6 +159,54 @@ def test_failed_later_reading_batch_preserves_previous_analysis_and_terms(env):
     assert kb.list_concepts(pid)[0]['term'] == '上一版术语'
 
 
+def test_verification_source_changes_apply_to_next_request(env, tmp_path, monkeypatch):
+    import yaml
+
+    from litprism.config import config_to_dict
+    from litprism.verify import CrossrefSource
+
+    cfg, _, _, client = env
+    monkeypatch.delenv('S2_API_KEY', raising=False)
+    cfg.config_path = tmp_path / 'config.yaml'
+    cfg.config_path.write_text(yaml.safe_dump(config_to_dict(cfg)), encoding='utf-8')
+    calls = []
+
+    def lookup(self, title, limit):
+        calls.append(title)
+        return []
+
+    monkeypatch.setattr(CrossrefSource, 'by_title', lookup)
+    for enabled in (True, False, True):
+        response = client.patch('/api/config', json={'sources': {'crossref': {'enabled': enabled}}})
+        assert response.status_code == 200
+        assert client.get('/api/status').json()['sources'] == (['crossref'] if enabled else [])
+        calls.clear()
+        assert client.post('/api/verify', json={'title': 'Local paper'}).status_code == 200
+        assert calls == (['Local paper'] if enabled else [])
+
+
+def test_source_settings_protect_credentials_and_reject_invalid_switches(env, tmp_path, monkeypatch):
+    import yaml
+
+    from litprism.config import config_to_dict
+
+    cfg, _, _, client = env
+    cfg.config_path = tmp_path / 'config.yaml'
+    cfg.config_path.write_text(yaml.safe_dump(config_to_dict(cfg)), encoding='utf-8')
+    monkeypatch.setenv('S2_API_KEY', 'fixture-should-stay-private')
+    response = client.patch('/api/config', json={'sources': {'semantic_scholar': {'enabled': False}}})
+    assert response.status_code == 200
+    assert any('semantic_scholar' in warning for warning in response.json()['warnings'])
+    assert 'semantic_scholar' in client.get('/api/status').json()['sources']
+    assert 'fixture-should-stay-private' not in response.text
+    assert 'fixture-should-stay-private' not in client.get('/api/status').text
+    before = cfg.config_path.read_bytes()
+    for patch in ({'api_key': 'unexpected'}, {'enabled': 'false'}, {'enabled': 1}, None):
+        response = client.patch('/api/config', json={'sources': {'semantic_scholar': patch}})
+        assert response.status_code == 400
+        assert cfg.config_path.read_bytes() == before
+
+
 def test_manual_output_budget_is_rejected_and_model_capability_drives_requests(env, tmp_path, monkeypatch):
     import yaml
 

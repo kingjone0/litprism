@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 from pathlib import Path
 from typing import Annotated
 
@@ -74,6 +75,7 @@ def create_app(cfg: Config) -> FastAPI:
     kb = KnowledgeBase(cfg)
     from ..whitelist import Whitelist
     verifier = PaperVerifier(cfg, Whitelist(kb))
+    config_lock = threading.Lock()
 
     def task_llm():
         from ..llm import build_active_llm
@@ -131,20 +133,22 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, "当前使用内置默认配置，没有可写入的配置文件。")
         if 'data_dir' in (req.get('app') or {}):
             raise HTTPException(400, '请使用备份恢复中的目录切换；运行中不能直接修改数据目录。')
-        try:
-            _patch(cfg.config_path, req)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-
-        # 重新载入，让本次会话立即生效
-        try:
-            fresh = load_config(cfg.config_path)
+        with config_lock:
+            try:
+                _patch(cfg.config_path, req)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            try:
+                fresh = load_config(cfg.config_path)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(500, '配置已写入，重新加载失败，请检查配置文件。') from exc
             cfg.__dict__.update(fresh.__dict__)
-        except Exception:  # noqa: BLE001
-            pass
-
-        warnings = list(getattr(cfg, "config_warnings", []) or [])
-        return {"ok": True, "config": config_to_dict(cfg), "warnings": warnings}
+            verifier.refresh_sources()
+            warnings = list(cfg.config_warnings)
+            for name, values in req.get('sources', {}).items():
+                if 'enabled' in values and values['enabled'] != cfg.sources.get(name).enabled:
+                    warnings.append(f'{name} 的开关由环境变量覆盖。')
+            return {"ok": True, "config": config_to_dict(cfg), "warnings": warnings}
 
     @app.get("/api/papers")
     def papers(status_filter: str | None = None, q: str | None = None,

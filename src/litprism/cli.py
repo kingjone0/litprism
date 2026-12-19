@@ -617,9 +617,6 @@ def cmd_stats(ctx: Ctx, args) -> int:
 def cmd_config(ctx: Ctx, args) -> int:
     title("基础配置与当前模型状态")
     shown = config_to_dict(ctx.cfg)
-    for source in shown.get('sources',{}).values():
-        if isinstance(source,dict) and source.get('api_key'):
-            source['api_key'] = '***'
     print(json.dumps(shown, ensure_ascii=False, indent=2))
     print()
     print(json.dumps(active_llm_status(ctx.kb,ctx.cfg), ensure_ascii=False, indent=2))

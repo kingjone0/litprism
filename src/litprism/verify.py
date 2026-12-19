@@ -478,15 +478,16 @@ class PaperVerifier:
         self.cfg = cfg
         self.whitelist = whitelist
         self.http = _Http(cfg.cache_path, timeout=25)
-        self._sources: dict[str, Any] = {}
-        if cfg.sources.crossref.enabled:
-            self._sources["crossref"] = CrossrefSource(cfg.sources.crossref, self.http)
-        if cfg.sources.openalex.enabled:
-            self._sources["openalex"] = OpenAlexSource(cfg.sources.openalex, self.http)
-        if cfg.sources.arxiv.enabled:
-            self._sources["arxiv"] = ArxivSource(cfg.sources.arxiv, self.http)
-        if cfg.sources.semantic_scholar.enabled:
-            self._sources["semantic_scholar"] = SemanticScholarSource(cfg.sources.semantic_scholar, self.http)
+        self.refresh_sources()
+
+    def refresh_sources(self) -> None:
+        factories = {
+            "crossref": CrossrefSource, "openalex": OpenAlexSource,
+            "arxiv": ArxivSource, "semantic_scholar": SemanticScholarSource,
+        }
+        sources = self.cfg.sources
+        self._sources = {name: factory(sources.get(name), self.http)
+                         for name, factory in factories.items() if sources.get(name).enabled}
 
     # -- 对外 --
     @property

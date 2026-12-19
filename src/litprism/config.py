@@ -548,6 +548,16 @@ def patch_config(path: str | Path, patch: dict[str, Any]) -> dict[str, Any]:
             "它会被加密存入本地密钥库。"
         )
 
+    sources = patch.get("sources", {})
+    if not isinstance(sources, dict):
+        raise ValueError("数据源设置必须是对象。")
+    for name, values in sources.items():
+        if name not in SourcesConfig.__dataclass_fields__ or not isinstance(values, dict):
+            raise ValueError("未知数据源或数据源设置格式错误。")
+        if "api_key" in values:
+            raise ValueError("数据源密钥不能写入配置文件。")
+        if "enabled" in values and type(values["enabled"]) is not bool:
+            raise ValueError("数据源开关必须为布尔值。")
     _deep_merge(raw, patch)
 
     # 用合并后的内容走一遍完整校验（不应用环境变量，校验的是文件本身）
@@ -584,4 +594,7 @@ def config_to_dict(cfg: Config) -> dict:
     d.pop("config_path", None)
     if d.get("llm", {}).get("api_key"):
         d["llm"]["api_key"] = "***"
+    for source in d["sources"].values():
+        if source.get("api_key"):
+            source["api_key"] = "***"
     return d
