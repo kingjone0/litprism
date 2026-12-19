@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import closing
+from importlib import metadata
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent
@@ -44,6 +45,26 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def build_environment() -> dict:
+    from packaging.utils import canonicalize_name
+
+    lock = PKG / "requirements-tauri.txt"
+    expected = {}
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        name, version = line.split("==")
+        expected[canonicalize_name(name)] = version
+    installed = {canonicalize_name(dist.name): dist.version for dist in metadata.distributions()}
+    mismatch = sorted(name for name, version in expected.items() if installed.get(name) != version)
+    extra = sorted(installed.keys() - expected.keys() - {"pip"})
+    if mismatch or extra or sys.version_info[:3] != (3, 13, 14):
+        raise SystemExit(f"请使用 Python 3.13.14 独立环境安装 {lock.name}。缺失或版本不符 {mismatch}，额外包 {extra}")
+    digest = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+    print(f"Python {sys.version.split()[0]} · {len(expected)} packages · SHA256 {digest}", flush=True)
+    return {"python": sys.version.split()[0], "packages": expected, "packages_sha256": digest,
+            "rust": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+            "node": subprocess.check_output(["node", "--version"], text=True).strip()}
 
 
 def file_hashes(root: Path) -> dict[str, str]:
@@ -229,6 +250,7 @@ def main() -> int:
     args = parser.parse_args()
 
     state = git_state()
+    environment = build_environment()
     print(f"提交 {state['commit'] or '?'}{'（工作区有未提交改动）' if state['dirty'] else ''}", flush=True)
 
     if not args.skip_sidecar:
@@ -243,6 +265,8 @@ def main() -> int:
     manifest = {
         "route": "B (Tauri 2 + Python onedir)",
         "git": state,
+        "environment": environment,
+        "sidecar_reused": args.skip_sidecar,
         "schema": code_schema_version(),
         "sidecar": {
             "exe": str(SIDECAR_EXE),

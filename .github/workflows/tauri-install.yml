@@ -9,6 +9,9 @@ on:
       - tools/check_tauri_install.py
       - tools/check_rust_phase1_parity.py
       - packaging/release_tauri.py
+      - packaging/requirements-tauri.txt
+      - packaging/build.py
+      - packaging/sidecar_entry.py
       - packaging/litprism-sidecar-onedir.spec
       - rust/**
 
@@ -28,16 +31,23 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: '3.13.14'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24.22.1'
       - name: Prepare build dependencies
         run: |
-          python -m pip install -e ".[web]" python-multipart cryptography pyinstaller==6.22.3
-          rustup default stable
+          python -m venv "$env:RUNNER_TEMP\tauri-env"
+          & "$env:RUNNER_TEMP\tauri-env\Scripts\python.exe" -m pip install --only-binary=:all: -r packaging/requirements-tauri.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\tauri-env\Scripts" >> $env:GITHUB_PATH
+          rustup toolchain install 1.99.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup override set 1.99.1
           cargo fetch --locked --manifest-path rust/Cargo.toml
       - name: Build Python sidecar and NSIS installer
+        env:
+          CARGO_NET_OFFLINE: 'true'
         run: python packaging/release_tauri.py
       - name: Verify install, launch, uninstall and data retention
         env:
