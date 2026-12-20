@@ -1,10 +1,10 @@
 # AGENT.md · LitPrism交接速查
 
-更新：2026-12-12。先读[当前状态](docs/当前实现与验收状态.md)，文档入口见[导航](docs/README.md)。本文保留开发约定、已验证环境及铁律，逐轮实测已归[历史](docs/history/README.md)。
+更新：2026-12-19。先读[当前状态](docs/当前实现与验收状态.md)，文档入口见[导航](docs/README.md)。本文保留开发约定、已验证环境及铁律，逐轮实测已归[历史](docs/history/README.md)。
 
 ## 当前执行点
 
-2026-12-12，`codex-work` 已同步本地 `gemi` 的 `3600273` 并提交 `890a717`。Tauri 2 默认构建只启动 Python onedir，业务改动集中维护 Python。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。Electron 仍是 v1.0.0 发布基线。[GitHub Windows 安装验收](docs/当前实现与验收状态.md#github-windows-安装验收)已通过，云端和本地包依赖版本不同。工作区已接入[多篇对比持久恢复](docs/当前实现与验收状态.md#多篇对比持久恢复)，源码 schema v18。
+`codex-work` 的 `dddccf0` 已通过 [GitHub Windows 安装验收](docs/当前实现与验收状态.md#github-windows-安装验收)，含切换恢复目录、重启、卸载和中文路径重装后回读原研究。源码 schema v18，支持[多篇对比持久恢复](docs/当前实现与验收状态.md#多篇对比持久恢复)。Tauri 2 默认启动 Python onedir。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。正式发布基线仍为 Electron v1.0.0。下一步在隔离 Windows 环境验证从该正式版迁移到 Tauri，重点核对原件、审核记录和会话。
 
 gemi 工作树（`E:/antigravity`）2026-11-21 完成前端展示优化 V1～V5 全量收口（`c8a6973`，未 push/打包）：**V1** 地基与图标（`2b92ab3`：设计 token、语义图标补齐与导航去重）；**V2** 功能入口清晰化（`07b1c94`：详情动作主次分层、重命名/删除收进 `⋮` 溢出菜单、输入占用常显 chip、设置导航指示条、遗留空态统一收敛）；**V3** 降噪与排版层级（`b4e59e4`：详情 meta 两层化收进 `run-detail` 折叠条、回答引用 `cite-chip` 样式化、toast 样式轻量化、文献列表分层）；**V4** 轻量动效（`ce5a501`：纯 CSS 面板淡入动效，规避无头环境下 View Transitions 挂起渲染隐患）；**V5** 审查收口与工作流适配（`c8a6973`：修复标注空态双重触发 P2 与溢出菜单自闭合 P3，适配默认工作流套件第 484 行溢出菜单展开消除 30s 超时）。全套 pytest 1692 项（2 项跳过）、默认离线工作流、N10 56 组、Desktop 31 项全部通过。详见 [前端展示优化报告](docs/前端展示优化报告-2026-11-21.md)。
 
@@ -113,6 +113,8 @@ arXiv 走官方直链；其余文献按顺序查**合法开放副本**：
 ## 打包
 
 Tauri Windows x64 使用独立的 Python 3.13.14 虚拟环境，执行 `python -m pip install --only-binary=:all: -r packaging/requirements-tauri.txt`。与 CI 对齐 Node 24.22.1、Rust 1.99.1 和仓库 Cargo.lock。使用该环境的 Python 执行 `packaging/release_tauri.py`，核对清单的 `environment.packages_sha256`。升级依赖要同步检查本地和 GitHub Windows 安装测试。正式候选包应完整重建并执行冒烟验证。
+
+用 `python tools/check_packaged_business.py "<安装或解包目录>"` 在临时库执行包内后台业务验收，模型由本机回环服务模拟。默认目录安装、数据保留和重装由托管 Windows 环境的 `tools/check_tauri_install.py` 验证。
 
 Electron 正式发布使用 `python packaging/release.py`（sidecar → 冒烟 → 安装包 → 校验）。实验脚本 `packaging/release_tauri.py` 用于 Tauri 路线 B。保留同批 release 外壳和清单，用 `python tools/check_rust_phase1_parity.py --installed-dir "<安装或解包目录>"` 校验资源与启动路径，注明实际测试方式。
 **不要手工跑 `build.py` + `electron-builder`**——产物落后代码已经因此发生过两次；
