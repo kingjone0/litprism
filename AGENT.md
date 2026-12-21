@@ -1,10 +1,12 @@
 # AGENT.md · LitPrism交接速查
 
-更新：2026-12-19。先读[当前状态](docs/当前实现与验收状态.md)，文档入口见[导航](docs/README.md)。本文保留开发约定、已验证环境及铁律，逐轮实测已归[历史](docs/history/README.md)。
+更新：2026-12-20。先读[当前状态](docs/当前实现与验收状态.md)，文档入口见[导航](docs/README.md)。本文保留开发约定、已验证环境及铁律，逐轮实测已归[历史](docs/history/README.md)。
 
 ## 当前执行点
 
-`codex-work` 的 `dddccf0` 已通过 [GitHub Windows 安装验收](docs/当前实现与验收状态.md#github-windows-安装验收)，含切换恢复目录、重启、卸载和中文路径重装后回读原研究。源码 schema v18，支持[多篇对比持久恢复](docs/当前实现与验收状态.md#多篇对比持久恢复)。Tauri 2 默认启动 Python onedir。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。正式发布基线仍为 Electron v1.0.0。下一步在隔离 Windows 环境验证从该正式版迁移到 Tauri，重点核对原件、审核记录和会话。
+`gemi` 工作树（`E:/antigravity`）已快进至 `codex-work` 的 `19d7275`（原 WIP 留存于 `stash@{0}`），并在工作区完成（**待新功能或稳定版本后统一提交**）：① 修复 Electron v1.0.0 → Tauri 迁移的阻断级 **DPAPI 回归**（`src/litprism/secrets.py` 改用标准库 `ctypes` 直调 `crypt32.dll`，零新增依赖，解密失败掩码改为 `无法解密`）；② 新增非阻塞旧版 Electron 共存检测与可关闭横幅（`main.rs` + `app.js`/`app.css`，仅未设置 `LITPRISM_HOME` 时启用）；③ 实现 Tauri **无边框单层标题栏（方案 A）**（`main.rs` 设 `.decorations(allowed_port.is_none())` 并以 `CapabilityBuilder` 仅向当前精确回环端口开放 6 项 `core:window` 权限，仅 `frameless=1` 时挂载自绘 `— □ ×`、拖拽与双击最大化）；④ 修复 `app.js` 第 821 行多余 `</div>`、`downloadFile()` 漏传 `X-LitPrism-Token`（桌面端标注导出曾 401）、`ingest.py` Markdown `# ` 标题前缀剥离与正文误提取为 PDF 作者、以及 `tools/check_n10.cjs` 3 项持久对比断言漂移（56/56 全通过）；⑤ 补齐**阅读标注导出 v2**（`GET /api/annotations/export` 支持跨论文与按论文导出 Markdown/CSV，全局「阅读标注」视图新增筛选与导出按钮）；⑥ 干净 Python 3.13.14 独立 venv 重建最终 Tauri 候选包（32.84 MiB，`e364be141fa6...`，`sidecar`: `1e0374b9b786...`，冷启动 `1.05s`，零 `win32crypt`/`pywin32`）；已于 2026-12-21 完成损坏 DPAPI 提示与孤字折行修复、`[c_...]` 引用标签安全归一与提示收紧（`extract.py`/`plan.py`，真实 `s2` 4,803 字符 JSON 离线回放 `0` 错误 `29` 条陈述全留）、空作者隐藏与对比表首列 `9.5rem`（`workflows.js`/`app.css`），复过全量 `pytest` **1,721 通过 / 2 跳过**、默认工作流、N10 **56/56**、`check_packaged_business.py`；并完成 **DeepSeek V4.1 Flash 真实模型验收**（多轮问答 82–83% 缓存命中、N01 11/11 全成功 52 支持/2 待核对、`compare-v2-scoped-clauses` 409 续跑 28/28 支持且缓存命中 99.91%、以及 `6bfe6d0` 两条拆分条款真实独立判定 `17.3s` 2 支持/2 缺项待核对且未送审），截图 `_selftest.live-reverify-20261221/shots/04,06*.png` 确认两处 UI 瑕疵已消除。重跑 N01 时 `d1` 已直接输出 `[P#]`，`d2` 遭遇上游网关 `LLMError`（301s）并按预期安全落盘 `failed`。默认超时保持不变，推理模型按需显式配置 `llm.timeout` / `LITPRISM_REVIEW_READ_TIMEOUT`。详见[当前状态](docs/当前实现与验收状态.md#electron-v100--tauri-跨版本迁移验收)。
+
+`codex-work` 的 `dddccf0` 已通过 [GitHub Windows 安装验收](docs/当前实现与验收状态.md#github-windows-安装验收)，含切换恢复目录、重启、卸载和中文路径重装后回读原研究。源码 schema v18，支持[多篇对比持久恢复](docs/当前实现与验收状态.md#多篇对比持久恢复)。Tauri 2 默认启动 Python onedir。Axum 仅作实验，须显式编译 `--features experimental-axum` 后用 `--rust-backend`。正式发布基线仍为 Electron v1.0.0。
 
 gemi 工作树（`E:/antigravity`）2026-11-21 完成前端展示优化 V1～V5 全量收口（`c8a6973`，未 push/打包）：**V1** 地基与图标（`2b92ab3`：设计 token、语义图标补齐与导航去重）；**V2** 功能入口清晰化（`07b1c94`：详情动作主次分层、重命名/删除收进 `⋮` 溢出菜单、输入占用常显 chip、设置导航指示条、遗留空态统一收敛）；**V3** 降噪与排版层级（`b4e59e4`：详情 meta 两层化收进 `run-detail` 折叠条、回答引用 `cite-chip` 样式化、toast 样式轻量化、文献列表分层）；**V4** 轻量动效（`ce5a501`：纯 CSS 面板淡入动效，规避无头环境下 View Transitions 挂起渲染隐患）；**V5** 审查收口与工作流适配（`c8a6973`：修复标注空态双重触发 P2 与溢出菜单自闭合 P3，适配默认工作流套件第 484 行溢出菜单展开消除 30s 超时）。全套 pytest 1692 项（2 项跳过）、默认离线工作流、N10 56 组、Desktop 31 项全部通过。详见 [前端展示优化报告](docs/前端展示优化报告-2026-11-21.md)。
 
@@ -90,12 +92,11 @@ Remove-Item Env:LITPRISM_HOME -ErrorAction SilentlyContinue
 
 表 `annotations`（schema v16）存用户自己选的原文片段与批注：`paper_id / material_id / chunk_id / page / quote / note`，
 软删除（`deleted_at`）默认不返回。接口在 `web/annotation_routes.py`：
-`GET|POST /api/paper/{pid}/annotations`、`PATCH|DELETE /api/annotations/{aid}`。
+`GET|POST /api/paper/{pid}/annotations`、`GET /api/annotations`、`GET /api/annotations/export?format=md|csv&paper_id=...`、`GET /api/paper/{pid}/annotations/export?format=md|csv`、`PATCH|DELETE /api/annotations/{aid}`。
 
 - 只存用户选中/输入的文本，**不生成、不改写原文**
 - 摘录与批注都有长度上限（4000 / 8000），超出截断而非报错
-- 前端：阅读页选中文字 → 浮出「标注这段」；「标注」标签页汇总，可回跳原文或删除
-- 导出（Markdown/CSV）尚未做，属 v2
+- 前端：阅读页选中文字 → 浮出「标注这段」；「标注」标签页与全局「阅读标注」视图均支持汇总、回跳原文、按论文筛选及导出 Markdown/CSV（桌面端下载走 `X-LitPrism-Token`）
 
 ## 取全文
 

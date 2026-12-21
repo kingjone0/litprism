@@ -65,3 +65,38 @@ def test_reference_structure_failure_keeps_original_and_has_bounded_retry():
     assert not data['methodology'] and issues and gates.failed
     assert len(failures) == 2
     assert json.loads(failures[0]['raw'])['field_evidence']['methodology'] == [{'source': 'P1 p.1'}]
+
+
+def test_chunk_id_references_normalize_to_excerpt_tags_when_known():
+    scope = [
+        {'tag': 'P27', 'id': 'c_2d37617372fb', 'paper_id': 'paper1', 'page': 6, 'text': 'Self-attention layer.'},
+        {'tag': 'P28', 'id': 'c_755c60cee393', 'paper_id': 'paper1', 'page': 6, 'text': 'Path length.'},
+    ]
+    data, issues = _validate_fields({
+        'research_question': 'Compares layers [c_2d37617372fb][c_755c60cee393] and jointly [c_2d37617372fb, c_755c60cee393]。',
+        'field_evidence': {'research_question': ['c_2d37617372fb', 'c_755c60cee393']},
+    }, scope)
+    assert not issues
+    assert '[P27 p.6][P28 p.6]' in data['research_question']
+    assert '[c_' not in data['research_question']
+    assert data['field_evidence']['research_question'] == ['P27 p.6', 'P28 p.6']
+
+
+def test_unknown_chunk_id_is_rejected_and_not_rewritten():
+    scope = [{'tag': 'P1', 'id': 'c_real0001', 'paper_id': 'paper1', 'page': 1, 'text': 'Real.'}]
+    data, issues = _validate_fields({
+        'methodology': 'Method claim [c_deadbeef].',
+        'field_evidence': {'methodology': ['c_deadbeef']},
+    }, scope)
+    assert data['methodology'] == ''
+    assert any('c_deadbeef' in issue for issue in issues)
+
+
+def test_chunk_id_explicit_wrong_page_still_fails_page_check():
+    scope = [{'tag': 'P27', 'id': 'c_2d37617372fb', 'paper_id': 'paper1', 'page': 6, 'text': 'Self-attention layer.'}]
+    data, issues = _validate_fields({
+        'methodology': 'Layer claim [c_2d37617372fb p.99].',
+        'field_evidence': {'methodology': ['c_2d37617372fb p.99']},
+    }, scope)
+    assert data['methodology'] == ''
+    assert any('99' in issue and '6' in issue for issue in issues)

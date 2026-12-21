@@ -31,11 +31,78 @@ PREFIX_AES = "aesgcm:"
 PREFIX_WEAK = "weak:"
 
 
-def _try_win32crypt() -> Any:
-    try:
-        import win32crypt  # type: ignore
+def _try_dpapi() -> tuple[Any, Any] | None:
+    """Windows DPAPI via stdlib ctypes (crypt32.dll), no pywin32 required.
 
-        return win32crypt
+    Produces and consumes the exact same blob format as ``win32crypt`` and
+    ``litprism-core`` Rust DPAPI (description ``"litprism"``, flags ``0``).
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _DataBlob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        crypt32.CryptProtectData.argtypes = [
+            ctypes.POINTER(_DataBlob),
+            wintypes.LPCWSTR,
+            ctypes.POINTER(_DataBlob),
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            ctypes.POINTER(_DataBlob),
+        ]
+        crypt32.CryptProtectData.restype = wintypes.BOOL
+        crypt32.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(_DataBlob),
+            ctypes.POINTER(wintypes.LPWSTR),
+            ctypes.POINTER(_DataBlob),
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            ctypes.POINTER(_DataBlob),
+        ]
+        crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+        kernel32.LocalFree.restype = wintypes.HLOCAL
+
+        def _make_blob(raw: bytes):
+            buf = ctypes.create_string_buffer(raw, len(raw))
+            return _DataBlob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+        def _protect(raw: bytes) -> bytes:
+            in_blob, _keep = _make_blob(raw)
+            out_blob = _DataBlob()
+            if not crypt32.CryptProtectData(
+                ctypes.byref(in_blob), "litprism", None, None, None, 0, ctypes.byref(out_blob)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+            finally:
+                if out_blob.pbData:
+                    kernel32.LocalFree(ctypes.cast(out_blob.pbData, wintypes.HLOCAL))
+
+        def _unprotect(raw: bytes) -> bytes:
+            in_blob, _keep = _make_blob(raw)
+            out_blob = _DataBlob()
+            if not crypt32.CryptUnprotectData(
+                ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+            finally:
+                if out_blob.pbData:
+                    kernel32.LocalFree(ctypes.cast(out_blob.pbData, wintypes.HLOCAL))
+
+        return _protect, _unprotect
     except Exception:  # noqa: BLE001
         return None
 
@@ -62,7 +129,7 @@ class SecretStore:
     # ------------------------------------------------------------------
     @property
     def backend(self) -> str:
-        if _try_win32crypt() is not None:
+        if _try_dpapi() is not None:
             return "dpapi"
         if _try_cryptography() is not None:
             return "aesgcm"
@@ -81,7 +148,7 @@ class SecretStore:
         else:
             info["note"] = (
                 "⚠️ 未找到可用的加密库，当前仅为 Base64 混淆，**不是加密**。"
-                "请安装 cryptography 或 pywin32 后重新保存密钥。"
+                "请安装 cryptography 后重新保存密钥。"
             )
         return info
 
@@ -121,7 +188,9 @@ class SecretStore:
         """给界面用的掩码文本 —— 绝不返回明文。"""
         if not self.has(ref):
             return "未配置"
-        plain = self.get(ref) or ""
+        plain = self.get(ref)
+        if plain is None:
+            return "无法解密"
         if len(plain) <= 8:
             return "已配置"
         return f"{plain[:4]}…{plain[-4:]}"
@@ -130,11 +199,9 @@ class SecretStore:
     # 加密后端
     # ------------------------------------------------------------------
     def _encrypt(self, plaintext: str) -> str:
-        wc = _try_win32crypt()
-        if wc is not None:
-            blob = wc.CryptProtectData(
-                plaintext.encode("utf-8"), "litprism", None, None, None, 0
-            )
+        dpapi = _try_dpapi()
+        if dpapi is not None:
+            blob = dpapi[0](plaintext.encode("utf-8"))
             return PREFIX_DPAPI + base64.b64encode(blob).decode()
 
         AESGCM = _try_cryptography()
@@ -148,11 +215,11 @@ class SecretStore:
 
     def _decrypt(self, token: str) -> str:
         if token.startswith(PREFIX_DPAPI):
-            wc = _try_win32crypt()
-            if wc is None:
-                raise RuntimeError("缺少 pywin32，无法解密 DPAPI 密文")
+            dpapi = _try_dpapi()
+            if dpapi is None:
+                raise RuntimeError("当前系统不支持 Windows DPAPI，无法解密 DPAPI 密文")
             blob = base64.b64decode(token[len(PREFIX_DPAPI):])
-            return wc.CryptUnprotectData(blob, None, None, None, 0)[1].decode("utf-8")
+            return dpapi[1](blob).decode("utf-8")
 
         if token.startswith(PREFIX_AES):
             AESGCM = _try_cryptography()

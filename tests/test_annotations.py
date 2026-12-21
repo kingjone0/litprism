@@ -191,3 +191,42 @@ def test_global_endpoint_lists_annotations(tmp_path):
     items = resp.json()['items']
     assert items and items[0]['quote'] == '全局可见'
     assert items[0]['paper_title'] == 'Global paper'
+
+
+def test_global_export_markdown_csv_filter_and_token_guard(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from litprism.sidecar import harden
+    from litprism.web import server
+
+    cfg, kb = kb_of(tmp_path)
+    p1 = kb.add_paper(title='Alpha Paper', doi='10.1000/alpha')
+    p2 = kb.add_paper(title='Beta Paper')
+    annotations.add(kb, p1, quote='Alpha quote', note='Alpha note', page=1)
+    annotations.add(kb, p2, quote='Beta, quote', note='Beta note', page=4)
+    kb.close()
+
+    app = server.create_app(cfg)
+    harden(app, 'tok-ann-test')
+    api = TestClient(app)
+
+    assert api.get('/api/annotations/export?format=md').status_code == 401
+
+    headers = {'X-LitPrism-Token': 'tok-ann-test'}
+    md_all = api.get('/api/annotations/export?format=md', headers=headers)
+    assert md_all.status_code == 200
+    assert '# 阅读标注汇总' in md_all.text
+    assert '## Alpha Paper' in md_all.text and '## Beta Paper' in md_all.text
+    assert '10.1000/alpha' in md_all.text and '> Alpha quote' in md_all.text
+    assert 'annotations-all.md' in md_all.headers.get('content-disposition', '')
+
+    csv_all = api.get('/api/annotations/export?format=csv', headers=headers)
+    assert csv_all.status_code == 200
+    assert csv_all.text.splitlines()[0].startswith('paper_id,paper_title,doi,page,chunk_id,quote,note,created_at')
+    assert '"Beta, quote"' in csv_all.text
+
+    md_one = api.get(f'/api/annotations/export?format=md&paper_id={p1}', headers=headers)
+    assert md_one.status_code == 200
+    assert '# Alpha Paper' in md_one.text and 'Beta quote' not in md_one.text
+    assert api.get('/api/annotations/export?format=xml', headers=headers).status_code == 400
+    assert api.get('/api/annotations/export?format=md&paper_id=p_missing', headers=headers).status_code == 404

@@ -6,8 +6,13 @@ on:
     branches: [codex-work]
     paths:
       - .github/workflows/tauri-install.yml
+      - src/litprism/secrets.py
+      - src/litprism/web/static/app.js
+      - src/litprism/web/static/app.css
       - tools/check_tauri_install.py
       - tools/check_packaged_business.py
+      - tools/check_electron_to_tauri_migration.py
+      - tools/check_electron_to_tauri_install.py
       - tools/check_rust_phase1_parity.py
       - packaging/release_tauri.py
       - packaging/requirements-tauri.txt
@@ -54,3 +59,54 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python tools/check_tauri_install.py
+      - name: Upload candidate installer and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-candidate
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            packaging/installer/LitPrism_*_x64-setup.exe
+            packaging/installer/tauri-release-manifest.json
+
+  electron-migration:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.14'
+      - name: Prepare verification environment
+        run: |
+          python -m venv "$env:RUNNER_TEMP\tauri-env"
+          & "$env:RUNNER_TEMP\tauri-env\Scripts\python.exe" -m pip install --only-binary=:all: -r packaging/requirements-tauri.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\tauri-env\Scripts" >> $env:GITHUB_PATH
+      - name: Download Tauri candidate artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tauri-candidate
+          path: ${{ runner.temp }}/tauri-candidate
+      - name: Download Electron v1.0.0 release installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\electron-v100" | Out-Null
+          gh release download v1.0.0 --repo "${{ github.repository }}" `
+            --pattern "LitPrism-Setup-*.exe" --dir "$env:RUNNER_TEMP\electron-v100"
+      - name: Verify Electron v1.0.0 to Tauri migration lifecycle
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $electron = (Get-ChildItem "$env:RUNNER_TEMP\electron-v100\LitPrism-Setup-*.exe" | Select-Object -First 1).FullName
+          $tauri = (Get-ChildItem "$env:RUNNER_TEMP\tauri-candidate\LitPrism_*_x64-setup.exe" | Select-Object -First 1).FullName
+          $manifest = "$env:RUNNER_TEMP\tauri-candidate\tauri-release-manifest.json"
+          python tools/check_electron_to_tauri_install.py --electron-setup $electron --installer $tauri --manifest $manifest

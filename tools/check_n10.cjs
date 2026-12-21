@@ -152,46 +152,90 @@ const path = require('node:path');
       await expect(page.locator('#researchTask')).toHaveCount(0);
     });
     await check('library-refresh-invalidates-comparison', async () => {
-      await page.evaluate(async () => {
-        S.compareKey = 'old'; S.comparison = { answer: 'old' }; S.compareSources = [{ paper_id: 'old' }];
+      const state = await page.evaluate(async () => {
+        const before = S.libraryRevision || 0;
+        S.comparison = { data: { _papers: [], _citations: [] } };
+        S.compareSources = [{ paper_id: 'old' }];
         await refreshLibrary();
+        return {
+          bumped: (S.libraryRevision || 0) > before,
+          result: S.comparison,
+          sources: S.compareSources,
+        };
       });
-      const state = await page.evaluate(() => ({ key: S.compareKey, result: S.comparison, sources: S.compareSources }));
-      assert(!state.key && !state.result && !state.sources.length, 'Old comparison remained cached after library refresh');
+      assert(state.bumped && !state.result && !state.sources.length, 'Old comparison remained cached after library refresh');
     });
     await check('late-comparison-cannot-repopulate-invalidated-cache', async () => {
       const state = await page.evaluate(async () => {
-        const original = runTask;
+        const originalApi = api;
+        const originalWait = waitTask;
+        const originalView = S.activeView;
         let finish;
+        S.activeView = 'compare';
         S.selectedPapers = new Set(['fixture-a', 'fixture-b']);
-        S.compareKey = null;
-        runTask = () => new Promise(resolve => { finish = resolve; });
+        S.compareSelection = true;
+        api = (path, opts) => path === '/api/tasks' ? Promise.resolve({ id: 'cp_late_refresh' }) : originalApi(path, opts);
+        waitTask = () => new Promise(resolve => { finish = resolve; });
         try {
           const pending = loadComparison();
+          await Promise.resolve();
+          await Promise.resolve();
           await refreshLibrary();
-          finish({ sources: [], data: { old: true } });
+          finish({ sources: [], data: { _papers: [], _citations: [], _citation_check: { passed: true }, old: true } });
           await pending;
-          return { key: S.compareKey, result: S.comparison };
-        } finally { runTask = original; }
+          return { result: S.comparison, sources: S.compareSources };
+        } finally {
+          api = originalApi;
+          waitTask = originalWait;
+          S.activeView = originalView;
+          S.compareSelection = false;
+        }
       });
-      assert(!state.key && !state.result, 'Late old result restored stale cache');
+      assert(!state.result && !state.sources.length, 'Late old result restored stale cache');
     });
     await check('changed-selection-rejects-late-comparison', async () => {
-      const result = await page.evaluate(async () => {
-        const original = runTask;
-        let finish;
+      const state = await page.evaluate(async () => {
+        const originalApi = api;
+        const originalWait = waitTask;
+        const originalView = S.activeView;
+        const resolvers = {};
+        let calls = 0;
+        S.activeView = 'compare';
         S.selectedPapers = new Set(['fixture-a', 'fixture-b']);
-        S.compareKey = null;
-        runTask = () => new Promise(resolve => { finish = resolve; });
+        S.compareSelection = true;
+        api = (path, opts) => {
+          if (path === '/api/tasks') return Promise.resolve({ id: `cp_race_${++calls}` });
+          return originalApi(path, opts);
+        };
+        waitTask = id => new Promise(resolve => { resolvers[id] = resolve; });
         try {
-          const pending = loadComparison();
+          const first = loadComparison();
+          await Promise.resolve();
+          await Promise.resolve();
           S.selectedPapers = new Set(['fixture-a', 'fixture-c']);
-          finish({ sources: [], data: { old: true } });
-          await pending;
-          return S.comparison;
-        } finally { runTask = original; }
+          S.compareSelection = true;
+          const second = loadComparison();
+          await Promise.resolve();
+          await Promise.resolve();
+          resolvers.cp_race_2({
+            sources: [],
+            data: { _papers: [{ id: 'fixture-a', title: 'A' }, { id: 'fixture-c', title: 'C' }], _citations: [], _citation_check: { passed: true }, dimensions: [], marker: 'new' },
+          });
+          await second;
+          resolvers.cp_race_1({
+            sources: [],
+            data: { _papers: [{ id: 'fixture-a', title: 'A' }, { id: 'fixture-b', title: 'B' }], _citations: [], _citation_check: { passed: true }, dimensions: [], marker: 'old' },
+          });
+          await first;
+          return { marker: S.comparison?.data?.marker || null, count: S.compareSources.length };
+        } finally {
+          api = originalApi;
+          waitTask = originalWait;
+          S.activeView = originalView;
+          S.compareSelection = false;
+        }
       });
-      assert(!result, 'Old selection result remained available');
+      assert.equal(state.marker, 'new', 'Late earlier selection result overwrote current comparison');
     });
     await check('groups-drag-move-order-and-keyboard-alternative', async () => {
       const a = await call('/api/collections', 'POST', { name: 'N10-A' });

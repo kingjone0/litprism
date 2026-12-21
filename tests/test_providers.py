@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -91,6 +92,46 @@ class TestSecretStore:
     def test_empty_rejected(self, tmp_path):
         with pytest.raises(ValueError):
             SecretStore(tmp_path).set("test", "")
+
+    def test_mask_undecryptable_reports_failure(self, tmp_path):
+        s = SecretStore(tmp_path)
+        s._data["broken_ref"] = "dpapi:!!!not-valid-base64!!!"
+        s._save()
+        reloaded = SecretStore(tmp_path)
+        assert reloaded.has("broken_ref")
+        assert reloaded.get("broken_ref") is None
+        assert reloaded.mask("broken_ref") == "无法解密"
+        from litprism.providers import Provider
+        assert Provider(id="p", name="P", base_url="https://example.com", api_key_mask="无法解密").has_key is False
+        assert Provider(id="p", name="P", base_url="https://example.com", api_key_mask="sk-1...2345").has_key is True
+        assert Provider(id="p", name="P", base_url="https://example.com", api_key_mask="未配置").has_key is False
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DPAPI only")
+    def test_windows_uses_dpapi_without_pywin32(self, tmp_path):
+        s = SecretStore(tmp_path)
+        assert s.backend == "dpapi"
+        secret = "sk-dpapi-中文-roundtrip-987654"
+        ref = s.set("win", secret)
+        raw = json.loads(s.path.read_text(encoding="utf-8"))[ref]
+        assert raw.startswith("dpapi:")
+        assert SecretStore(tmp_path).get(ref) == secret
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DPAPI only")
+    def test_windows_dpapi_interop_with_win32crypt(self, tmp_path):
+        win32crypt = pytest.importorskip("win32crypt")
+        import base64
+
+        s = SecretStore(tmp_path)
+        secret = "sk-electron-v100-interop-5566"
+        blob = win32crypt.CryptProtectData(secret.encode("utf-8"), "litprism", None, None, None, 0)
+        s._data["legacy_dpapi"] = "dpapi:" + base64.b64encode(blob).decode()
+        s._save()
+        assert SecretStore(tmp_path).get("legacy_dpapi") == secret
+
+        ref = s.set("new", secret)
+        raw = json.loads(s.path.read_text(encoding="utf-8"))[ref]
+        decoded = base64.b64decode(raw[len("dpapi:"):])
+        assert win32crypt.CryptUnprotectData(decoded, None, None, None, 0)[1].decode("utf-8") == secret
 
 
 # ===========================================================================

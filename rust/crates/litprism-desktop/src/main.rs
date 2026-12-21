@@ -33,7 +33,7 @@ use std::{
 };
 #[cfg(feature = "experimental-axum")]
 use std::{sync::RwLock, time::Duration};
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{ipc::CapabilityBuilder, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const SAFE_GPU_ARGS: &str = "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox";
 
@@ -77,6 +77,27 @@ fn decide_gpu_policy(args: &[String], sentinel: &Path) -> GpuPolicy {
         return GpuPolicy::WatchdogAutoFallback;
     }
     GpuPolicy::HardwareDefault
+}
+
+fn detect_legacy_electron(
+    localappdata: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    let candidate = localappdata?
+        .join("Programs")
+        .join("LitPrism")
+        .join("LitPrism.exe");
+    if !candidate.is_file() {
+        return None;
+    }
+    if let Some(cur) = current_exe {
+        if let (Ok(a), Ok(b)) = (fs::canonicalize(&candidate), fs::canonicalize(cur)) {
+            if a == b {
+                return None;
+            }
+        }
+    }
+    Some(candidate)
 }
 
 fn use_rust_backend(args: &[String]) -> bool {
@@ -286,14 +307,33 @@ fn main() {
                                     elapsed_ms, hs.port, hs.pid
                                 ),
                             );
-                            (
-                                format!(
-                                    "http://127.0.0.1:{}/#t={}",
-                                    hs.port,
-                                    url_encode_simple(&hs.token)
-                                ),
-                                Some(hs.port),
-                            )
+                            let mut fragment =
+                                format!("#t={}&frameless=1", url_encode_simple(&hs.token));
+                            let isolated = std::env::var_os("LITPRISM_HOME")
+                                .filter(|v| !v.is_empty())
+                                .is_some();
+                            if !isolated
+                                && std::env::var_os("LITPRISM_NO_LEGACY_PROMPT").is_none()
+                            {
+                                let localappdata = std::env::var_os("LOCALAPPDATA")
+                                    .filter(|v| !v.is_empty())
+                                    .map(PathBuf::from);
+                                let current_exe = std::env::current_exe().ok();
+                                if let Some(legacy) = detect_legacy_electron(
+                                    localappdata.as_deref(),
+                                    current_exe.as_deref(),
+                                ) {
+                                    log_line(
+                                        &setup_log,
+                                        &format!(
+                                            "legacy Electron installation detected: {}",
+                                            legacy.display()
+                                        ),
+                                    );
+                                    fragment.push_str("&legacy_electron=1");
+                                }
+                            }
+                            (format!("http://127.0.0.1:{}/{}", hs.port, fragment), Some(hs.port))
                         }
                         Err(err_msg) => {
                             log_line(&setup_log, &format!("sidecar startup failed: {err_msg}"));
@@ -304,6 +344,20 @@ fn main() {
                 }
             };
 
+            if let Some(port) = allowed_port {
+                let cap = CapabilityBuilder::new("litprism-frameless-window")
+                    .local(false)
+                    .remote(format!("http://127.0.0.1:{port}"))
+                    .window("main")
+                    .permission("core:window:allow-minimize")
+                    .permission("core:window:allow-toggle-maximize")
+                    .permission("core:window:allow-internal-toggle-maximize")
+                    .permission("core:window:allow-close")
+                    .permission("core:window:allow-start-dragging")
+                    .permission("core:window:allow-is-maximized");
+                app.add_capability(cap)?;
+            }
+
             let parsed: tauri::Url = target_url.parse()?;
             let load_log = setup_log.clone();
             let load_sentinel = sentinel.clone();
@@ -313,6 +367,9 @@ fn main() {
                 .title("文献棱镜 LitPrism")
                 .inner_size(1360.0, 880.0)
                 .min_inner_size(960.0, 640.0)
+                .resizable(true)
+                .decorations(allowed_port.is_none())
+                .shadow(true)
                 .center()
                 .on_navigation(move |url| {
                     let s = url.as_str();
@@ -390,6 +447,19 @@ mod tests {
             GpuPolicy::HardwareDefault
         );
         assert!(!sentinel.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_detect_legacy_electron() {
+        let dir = std::env::temp_dir().join(format!("litprism-legacy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let exe = dir.join("Programs").join("LitPrism").join("LitPrism.exe");
+        assert_eq!(detect_legacy_electron(Some(&dir), None), None);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"stub").unwrap();
+        assert_eq!(detect_legacy_electron(Some(&dir), None), Some(exe.clone()));
+        assert_eq!(detect_legacy_electron(Some(&dir), Some(&exe)), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -282,12 +282,19 @@ def _load_tex(path: Path) -> tuple[list[Page], dict]:
 
 def _load_plain(path: Path) -> tuple[list[Page], dict]:
     text = path.read_text(encoding="utf-8", errors="ignore")
+    meta: dict = {}
+    if path.suffix.lower() in {".md", ".markdown"}:
+        for line in text.splitlines()[:20]:
+            m = re.match(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$", line)
+            if m and m.group(1).strip():
+                meta["title"] = m.group(1).strip()
+                break
     # 按分页符切分（若有）
     parts = re.split(r"\f|\n-{3,}\s*第\s*\d+\s*页\s*-{3,}\n", text)
     parts = [p for p in parts if p.strip()]
     if len(parts) > 1:
-        return [Page(i, clean_text(p)) for i, p in enumerate(parts, 1)], {}
-    return [Page(1, clean_text(text))], {}
+        return [Page(i, clean_text(p)) for i, p in enumerate(parts, 1)], meta
+    return [Page(1, clean_text(text))], meta
 
 
 _LOADERS = {
@@ -353,6 +360,14 @@ def _extract_metadata(pages: list[Page], raw_meta: dict) -> dict:
             year = int(ym.group(1))
 
     # ---- 作者 ----
+    _PROSE_AUTHOR_RE = re.compile(
+        r"%|"
+        r"\b(?:we|our|this|these|that|which|while|where|when|with|from|into|"
+        r"achieves?|reports?|proposes?|shows?|evaluates?|studies|uses?|improves?|"
+        r"reduces?|demonstrates?|results?|accuracy|baseline|benchmark|method|table|"
+        r"figure|section|model|dataset|experiments?|abstract|introduction)\b",
+        re.I,
+    )
     authors: list[str] = []
     raw_author = (raw_meta.get("author") or "").strip()
     if raw_author and not _NOISE_TITLE.search(raw_author):
@@ -360,7 +375,9 @@ def _extract_metadata(pages: list[Page], raw_meta: dict) -> dict:
     if not authors:
         lines = [line.strip() for line in first.split("\n")[:18]]
         for ln in lines:
-            if _NOISE_TITLE.search(ln):
+            if _NOISE_TITLE.search(ln) or _PROSE_AUTHOR_RE.search(ln):
+                continue
+            if re.search(r"\d", ln) and not re.search(r"[\d†‡∗*]\s*(?:,|$)", ln):
                 continue
             if re.search(r"[A-Z][a-z]+ [A-Z]\.?\s*[A-Z]?\.?\s*[A-Z][a-z]+", ln) and 6 < len(ln) < 200:
                 cand = [a.strip() for a in re.split(r",|\band\b|、", ln) if a.strip()]

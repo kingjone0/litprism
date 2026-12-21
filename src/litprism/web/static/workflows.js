@@ -1277,7 +1277,7 @@ async function loadEvidenceDetail(ref) {
       ${d.material ? `<p class="source-intro">${d.material.status === 'current' ? '当前材料' : '历史材料'} · ${esc(materialTime(d.material.imported_at))} · 原引用仍指向这份材料。</p>` : ''}
       ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">打开原始来源 ↗</a><p class="source-url">${esc(url)}</p>` : '<p class="source-intro">来源：本地文献或用户提供的知识</p>'}
       ${d.doi ? `<p>DOI：${esc(d.doi)}</p>` : ''}
-      ${d.authors ? `<p>作者：<span title="${esc((Array.isArray(d.authors) ? d.authors : [d.authors]).join('、'))}">${esc(authorLine(d.authors))}</span></p>` : ''}
+      ${authorLine(d.authors) ? `<p>作者：<span title="${esc((Array.isArray(d.authors) ? d.authors : [d.authors]).join('、'))}">${esc(authorLine(d.authors))}</span></p>` : ''}
       ${!d.citable ? `<p class="source-intro">${d.trust_level === 'pending' && d.acquisition === 'search_summary' ? '搜索摘要，尚未人工确认。' : '该来源当前不可用，请选择其他依据。'}</p>` : ''}
       <div class="reading-text evidence-excerpt">${esc(d.text || '')}</div>
       ${d.content && d.content !== d.text ? `<details><summary>查看完整内容</summary><div class="reading-text">${esc(d.content)}</div></details>` : ''}

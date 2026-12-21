@@ -119,8 +119,8 @@ def to_csv(kb: KnowledgeBase, paper_id: str) -> str:
 
 
 def list_all(kb: KnowledgeBase, *, paper_id: str | None = None, limit: int = 200) -> list[dict]:
-    """跨论文的标注列表：带论文标题，按创建时间倒序。"""
-    sql = ('SELECT a.*, p.title AS paper_title, p.display_title AS paper_display_title '
+    """跨论文的标注列表：带论文标题与 DOI，按创建时间倒序。"""
+    sql = ('SELECT a.*, p.title AS paper_title, p.display_title AS paper_display_title, p.doi AS paper_doi '
            'FROM annotations a LEFT JOIN papers p ON p.id = a.paper_id '
            'WHERE a.deleted_at IS NULL')
     params: list = []
@@ -130,3 +130,52 @@ def list_all(kb: KnowledgeBase, *, paper_id: str | None = None, limit: int = 200
     sql += ' ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?'
     params.append(max(1, min(int(limit), 1000)))
     return [dict(r) for r in kb._con.execute(sql, params)]
+
+
+def all_to_markdown(kb: KnowledgeBase, *, paper_id: str | None = None, limit: int = 1000) -> str:
+    """导出跨论文（或指定论文）的阅读标注为 Markdown，按论文分组。"""
+    if paper_id:
+        return to_markdown(kb, paper_id)
+    items = list_all(kb, limit=limit)
+    groups: dict[str, list[dict]] = {}
+    for a in items:
+        groups.setdefault(a['paper_id'], []).append(a)
+    lines = ['# 阅读标注汇总', '', f'- 标注总数：{len(items)}', f'- 涉及文献：{len(groups)} 篇', '']
+    for pid, rows in groups.items():
+        first = rows[0]
+        title = first.get('paper_display_title') or first.get('paper_title') or pid
+        lines.extend([f'## {title}', ''])
+        if first.get('paper_doi'):
+            lines.extend([f'- DOI：{first["paper_doi"]}', ''])
+        for index, a in enumerate(rows, 1):
+            where = f'第 {a["page"]} 页' if a.get('page') else '无页码'
+            lines.append(f'### {index}. {where}')
+            for line in (a.get('quote') or '').splitlines() or ['']:
+                lines.append(f'> {line}')
+            if a.get('note'):
+                lines.extend(['', a['note']])
+            lines.extend(['', f'<sub>{a.get("created_at") or ""}</sub>', ''])
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def all_to_csv(kb: KnowledgeBase, *, paper_id: str | None = None, limit: int = 1000) -> str:
+    """导出跨论文（或指定论文）的阅读标注为 CSV。"""
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator='\n')
+    writer.writerow(['paper_id', 'paper_title', 'doi', 'page', 'chunk_id', 'quote', 'note', 'created_at'])
+    for a in list_all(kb, paper_id=paper_id, limit=limit):
+        title = a.get('paper_display_title') or a.get('paper_title') or a['paper_id']
+        writer.writerow([
+            a['paper_id'],
+            title,
+            a.get('paper_doi') or '',
+            a.get('page') or '',
+            a.get('chunk_id') or '',
+            a.get('quote') or '',
+            a.get('note') or '',
+            a.get('created_at') or '',
+        ])
+    return buffer.getvalue()

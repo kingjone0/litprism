@@ -200,10 +200,127 @@ window.__setLitPrismEnv = function (cfg) {
   resolveEnv(window.__LITPRISM__);
 };
 
+function showLegacyElectronNotice() {
+  const key = 'litprism-legacy-electron-dismissed';
+  try {
+    if (sessionStorage.getItem(key) === '1') return;
+  } catch (_) {}
+  const mount = () => {
+    const app = document.querySelector('.app');
+    const titlebar = app && app.querySelector('header.titlebar');
+    if (!app || !titlebar || document.getElementById('legacyElectronBanner')) return;
+    const bar = document.createElement('div');
+    bar.id = 'legacyElectronBanner';
+    bar.className = 'legacy-electron-banner';
+    bar.setAttribute('role', 'status');
+    const msg = document.createElement('span');
+    msg.textContent = '检测到旧版 Electron 客户端仍在 %LOCALAPPDATA%\\Programs\\LitPrism。建议在 Windows「设置 → 应用」中卸载旧版以免误开旧快捷方式（卸载不会删除论文库与配置）。';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'btn btn-ghost btn-xs';
+    close.textContent = '知道了';
+    close.addEventListener('click', () => {
+      try { sessionStorage.setItem(key, '1'); } catch (_) {}
+      bar.remove();
+    });
+    bar.append(msg, close);
+    titlebar.insertAdjacentElement('afterend', bar);
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else {
+    mount();
+  }
+}
+
+function mountFramelessWindowControls() {
+  const invokeWin = (cmd, args = {}) => {
+    const fn = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+    if (typeof fn !== 'function') return Promise.resolve(null);
+    return fn(`plugin:window|${cmd}`, { label: 'main', ...args }).catch(() => null);
+  };
+  const mount = () => {
+    const titlebar = document.querySelector('header.titlebar');
+    if (!titlebar || document.getElementById('winControls')) return;
+    document.body.classList.add('is-frameless');
+
+    const wrap = document.createElement('div');
+    wrap.id = 'winControls';
+    wrap.className = 'win-controls';
+    wrap.setAttribute('aria-label', '窗口控制');
+
+    const btnMin = document.createElement('button');
+    btnMin.type = 'button';
+    btnMin.className = 'win-btn';
+    btnMin.dataset.winAction = 'minimize';
+    btnMin.title = '最小化';
+    btnMin.setAttribute('aria-label', '最小化');
+    btnMin.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><line x1="2" y1="6" x2="10" y2="6"/></svg>';
+
+    const btnMax = document.createElement('button');
+    btnMax.type = 'button';
+    btnMax.className = 'win-btn';
+    btnMax.dataset.winAction = 'maximize';
+    const maxSvg = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.6"/></svg>';
+    const restoreSvg = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 3.5V2.2h6v6H8.6M2.2 4h6v6h-6z"/></svg>';
+    const syncMaxIcon = async () => {
+      const maxed = await invokeWin('is_maximized');
+      btnMax.title = maxed ? '向下还原' : '最大化';
+      btnMax.setAttribute('aria-label', btnMax.title);
+      btnMax.innerHTML = maxed ? restoreSvg : maxSvg;
+    };
+    syncMaxIcon();
+
+    const btnClose = document.createElement('button');
+    btnClose.type = 'button';
+    btnClose.className = 'win-btn win-close';
+    btnClose.dataset.winAction = 'close';
+    btnClose.title = '关闭';
+    btnClose.setAttribute('aria-label', '关闭');
+    btnClose.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
+
+    btnMin.addEventListener('click', () => invokeWin('minimize'));
+    btnMax.addEventListener('click', async () => {
+      await invokeWin('toggle_maximize');
+      setTimeout(syncMaxIcon, 80);
+    });
+    btnClose.addEventListener('click', () => invokeWin('close'));
+    window.addEventListener('resize', () => { syncMaxIcon(); });
+
+    const interactive = 'button, a, input, select, textarea, kbd, .tb-actions, .win-controls';
+    titlebar.addEventListener('mousedown', ev => {
+      if (ev.button !== 0 || ev.target.closest(interactive)) return;
+      if (ev.detail === 2) return;
+      invokeWin('start_dragging');
+    });
+    titlebar.addEventListener('dblclick', async ev => {
+      if (ev.target.closest(interactive)) return;
+      await invokeWin('toggle_maximize');
+      setTimeout(syncMaxIcon, 80);
+    });
+
+    wrap.append(btnMin, btnMax, btnClose);
+    titlebar.appendChild(wrap);
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else {
+    mount();
+  }
+}
+
 (function resolveEnvFromFragment() {
   if (window.__LITPRISM__) return resolveEnv(window.__LITPRISM__);
 
-  const m = /(?:^|[#&])t=([^&]*)/.exec(location.hash || '');
+  const hash = location.hash || '';
+  if (/(?:^|[#&])frameless=1(?:&|$)/.test(hash)) {
+    mountFramelessWindowControls();
+  }
+  if (/(?:^|[#&])legacy_electron=1(?:&|$)/.test(hash)) {
+    showLegacyElectronNotice();
+  }
+
+  const m = /(?:^|[#&])t=([^&]*)/.exec(hash);
   if (m && m[1]) {
     window.__setLitPrismEnv({ base: '', token: decodeURIComponent(m[1]) });
     return;
@@ -780,7 +897,6 @@ async function loadLibrary(offset = 0) {
             <span>材料：${esc(paperMaterialLabel(p.current_material_level || p.material_level))}</span>
             <span class="analysis-state">${p.analysis_state === 'current' ? '已有解读' : p.analysis_state === 'historical' ? '有历史解读' : '尚未解读'}</span>
           </div>
-          </div>
         </button>
         <span class="paper-open" aria-hidden="true">${icon('arrow')}</span>
       </div>`).join('');
@@ -1109,21 +1225,40 @@ function bindAnnotationSelection(body, pid) {
   };
 }
 
-async function loadAllAnnotations() {
+async function loadAllAnnotations(paperId = '') {
   const box = $('#annotationsList');
   if (!box) return;
   box.innerHTML = '<div class="skeleton" style="width:50%"></div>';
   try {
-    const d = await api('/api/annotations?limit=200');
-    const items = d.items || [];
-    if (!items.length) {
+    const allResp = await api('/api/annotations?limit=1000');
+    const allItems = allResp.items || [];
+    if (!allItems.length) {
       box.innerHTML = emptyState({ icon: 'annotate', title: '还没有任何标注',
         desc: '打开一篇论文的原文页，选中一段话即可标注。',
         action: emptyCta('view:library', '去知识库') });
       // 导航由 document 级 empty-action 委托处理，不再手动 onclick（避免双重触发）
       return;
     }
-    box.innerHTML = `<p class="muted" style="margin-bottom:10px">共 ${items.length} 条标注</p>` + items.map(a => {
+    const paperMap = new Map();
+    for (const a of allItems) {
+      if (!paperMap.has(a.paper_id)) {
+        paperMap.set(a.paper_id, a.paper_display_title || a.paper_title || a.paper_id);
+      }
+    }
+    const activePid = paperId && paperMap.has(paperId) ? paperId : '';
+    const items = activePid ? allItems.filter(a => a.paper_id === activePid) : allItems;
+    const options = [...paperMap.entries()].map(([id, name]) =>
+      `<option value="${esc(id)}" ${id === activePid ? 'selected' : ''}>${esc(name)}</option>`
+    ).join('');
+    box.innerHTML = `<div class="row wrap" style="gap:8px;align-items:center;margin-bottom:12px">
+        <span class="muted">共 ${items.length} 条标注</span>
+        <select class="input" id="annPaperFilter" aria-label="按论文筛选标注" style="width:auto;max-width:320px">
+          <option value="">全部论文（${paperMap.size} 篇）</option>${options}
+        </select>
+        <span style="flex:1"></span>
+        <button class="btn sm" data-ann-export-all="md">导出 Markdown</button>
+        <button class="btn sm" data-ann-export-all="csv">导出 CSV</button>
+      </div>` + items.map(a => {
       const title = a.paper_display_title || a.paper_title || a.paper_id;
       return `<div class="card" style="margin-bottom:10px"><div class="card-body" style="padding:14px 16px">
         <div class="row" style="gap:10px;align-items:baseline;margin-bottom:8px">
@@ -1139,6 +1274,14 @@ async function loadAllAnnotations() {
         </div>
       </div></div>`;
     }).join('');
+    const filter = $('#annPaperFilter', box);
+    if (filter) filter.onchange = () => loadAllAnnotations(filter.value);
+    $$('[data-ann-export-all]', box).forEach(b => b.onclick = () => {
+      const fmt = b.dataset.annExportAll;
+      const query = activePid ? `&paper_id=${encodeURIComponent(activePid)}` : '';
+      const name = activePid ? `annotations-${activePid}.${fmt}` : `annotations-all.${fmt}`;
+      downloadFile(`/api/annotations/export?format=${fmt}${query}`, name);
+    });
     $$('[data-ann-open]', box).forEach(el => el.onclick = ev => {
       ev.preventDefault();
       openView('paper', { paperId: el.dataset.annOpen });
@@ -1168,7 +1311,10 @@ function gotoAnnotation(pid, chunkId) {
 
 async function downloadFile(url, filename) {
   try {
-    const resp = await fetch(url);
+    await ENV_READY;
+    const env = apiEnv();
+    const headers = env.token ? { 'X-LitPrism-Token': env.token } : {};
+    const resp = await fetch((env.base || '') + url, { headers });
     if (!resp.ok) throw new Error(`导出失败（HTTP ${resp.status}）`);
     const blob = await resp.blob();
     const link = document.createElement('a');
@@ -2633,7 +2779,9 @@ function renderProviders() {
 
   const activePid = S.activeModel.provider_id;
   const cards = S.providers.map(p => {
-    const dotCls = p.status === 'ok' ? 'ok' : p.status === 'failed' ? 'failed' : 'unconfigured';
+    const keyBroken = p.api_key_mask === '无法解密';
+    const dotCls = keyBroken ? 'failed' : p.status === 'ok' ? 'ok' : p.status === 'failed' ? 'failed' : 'unconfigured';
+    const dotTitle = keyBroken ? '密钥无法解密，请重新输入并保存' : p.status_label;
     const enabled = (p.models || []).filter(m => m.enabled).length;
     const isActive = p.id === activePid;
     return `
@@ -2641,7 +2789,8 @@ function renderProviders() {
         <div class="pv-head" data-pv-toggle="${esc(p.id)}">
           <span class="pv-name">${esc(p.name)}</span>
           <span class="pv-tag">${esc(p.is_custom ? '自定义' : '预设')}</span>
-          <span class="pv-dot ${dotCls}" title="${esc(p.status_label)}"></span>
+          <span class="pv-dot ${dotCls}" title="${esc(dotTitle)}"></span>
+          ${keyBroken ? '<span class="badge danger">密钥无法解密</span>' : ''}
           ${isActive ? '<span class="badge accent">当前使用</span>' : ''}
           <span style="flex:1"></span>
           <span class="muted" style="font-size:11px">${enabled}/${(p.models || []).length} 模型</span>
@@ -2752,6 +2901,7 @@ async function providerAction(root, operation) {
 }
 
 function providerEditor(p) {
+  const keyBroken = p.api_key_mask === '无法解密';
   const modelRows = (p.models || []).map(m => `
     <div class="pm-row">
       <input class="input" data-pm-id aria-label="模型 ID" placeholder="模型 ID，如 gpt-4o" value="${esc(m.model_id)}">
@@ -2766,8 +2916,10 @@ function providerEditor(p) {
     <div class="field" style="margin-top:10px">
       <label for="pv-${esc(p.id)}-key">API 密钥</label>
       <input class="input" type="password" data-pv-key id="pv-${esc(p.id)}-key" aria-describedby="pv-${esc(p.id)}-key-hint"
-        placeholder="${p.has_key ? `已配置（${esc(p.api_key_mask)}），输入新值可替换` : '输入 API Key'}">
-      <div class="hint" id="pv-${esc(p.id)}-key-hint">留空表示不修改。Key 加密后存入本地密钥库，不写入 config.yaml。</div>
+        placeholder="${keyBroken ? '密钥无法解密，请输入新的 API Key' : p.has_key ? `已配置（${esc(p.api_key_mask)}），输入新值可替换` : '输入 API Key'}">
+      <div class="hint" id="pv-${esc(p.id)}-key-hint"${keyBroken ? ' style="color:var(--danger)"' : ''}>${keyBroken
+        ? '当前保存的密钥无法在此环境解密，请输入新值并保存覆盖。'
+        : '留空表示不修改。Key 加密后存入本地密钥库，不写入 config.yaml。'}</div>
     </div>
     <div class="field">
       <label for="pv-${esc(p.id)}-name">显示名称</label>

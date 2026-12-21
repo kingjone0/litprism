@@ -63,6 +63,27 @@ def register_annotations(app, kb):
             return {'ok': True}
 
 
+    @app.get('/api/annotations/export')
+    def annotations_export_all(format: str = 'md', paper_id: str | None = None, limit: int = 1000):
+        from urllib.parse import quote as urlquote
+
+        with kb._tx_lock:
+            pid = None
+            if paper_id:
+                paper = kb.resolve_paper(paper_id)
+                if not paper:
+                    raise HTTPException(404, '未找到论文')
+                pid = paper['id']
+            if format == 'csv':
+                body, media, ext = annotations.all_to_csv(kb, paper_id=pid, limit=limit), 'text/csv', 'csv'
+            elif format == 'md':
+                body, media, ext = annotations.all_to_markdown(kb, paper_id=pid, limit=limit), 'text/markdown', 'md'
+            else:
+                raise HTTPException(400, '仅支持 md 或 csv。')
+            name = f'annotations-{pid}.{ext}' if pid else f'annotations-all.{ext}'
+            return Response(content=body.encode('utf-8'), media_type=f'{media}; charset=utf-8',
+                            headers={'Content-Disposition': f"attachment; filename*=UTF-8''{urlquote(name)}"})
+
     @app.get('/api/paper/{paper_id}/annotations/export')
     def annotations_export(paper_id: str, format: str = 'md'):
         from urllib.parse import quote as urlquote

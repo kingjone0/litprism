@@ -402,6 +402,44 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
     return merged
 
 
+_CHUNK_REF_ITEM_RE = re.compile(r'^(c_[0-9a-zA-Z]+)(?:\s+p\.?\s*(\d+))?$')
+_CHUNK_BRACKET_RE = re.compile(
+    r'\[(\s*c_[0-9a-zA-Z]+(?:\s+p\.?\s*\d+)?(?:\s*[,，;；]\s*c_[0-9a-zA-Z]+(?:\s+p\.?\s*\d+)?)*\s*)\]'
+)
+
+
+def _format_chunk_tag(entry: dict, explicit_page: str | None = None) -> str:
+    page = explicit_page if explicit_page is not None else entry.get('page')
+    return f"{entry['tag']} p.{page}" if page is not None else entry['tag']
+
+
+def _normalize_chunk_refs(text: str, by_chunk_id: dict[str, dict]) -> tuple[str, list[str]]:
+    """Map unambiguous [c_<id>] citations to [P<n> p.<page>] for current excerpts.
+
+    Unknown or cross-paper chunk IDs are never rewritten and are returned as
+    explicit validation errors so fabricated citations cannot pass.
+    """
+    unknown: list[str] = []
+
+    def _replace(match: re.Match) -> str:
+        parts = [p.strip() for p in re.split(r'[,，;；]', match.group(1)) if p.strip()]
+        mapped: list[str] = []
+        for part in parts:
+            m = _CHUNK_REF_ITEM_RE.match(part)
+            if not m:
+                return match.group(0)
+            cid, explicit_page = m.group(1), m.group(2)
+            entry = by_chunk_id.get(cid)
+            if entry is None:
+                unknown.append(f'引用了不存在的片段 [{cid}]。')
+                mapped.append(f'[{part}]')
+            else:
+                mapped.append(f'[{_format_chunk_tag(entry, explicit_page)}]')
+        return ''.join(mapped)
+
+    return _CHUNK_BRACKET_RE.sub(_replace, text), unknown
+
+
 def _validate_fields(data: dict, excerpts: list[dict]):
     from .evidence import citation_issues
     issues = []
@@ -412,6 +450,7 @@ def _validate_fields(data: dict, excerpts: list[dict]):
         clean = {field: '' for field, _ in _FIELDS}
         clean.update(field_evidence={}, keywords=[], field_notes='模型返回未知字段或结构损坏，本批字段未放行。')
         return clean, ['模型返回未知字段或结构损坏，本批字段未放行；请核对原始响应。']
+    by_chunk_id = {e['id']: e for e in excerpts if e.get('id') and e.get('tag')}
     evidence = data.get('field_evidence') or {}
     if not isinstance(evidence, dict):
         evidence = {}
@@ -438,13 +477,29 @@ def _validate_fields(data: dict, excerpts: list[dict]):
         if data.get('_mock'):
             refs = [e['tag'] + (f" p.{e['page']}" if e['page'] is not None else '')
                     for e in excerpts if any(part.strip()[:50] in e['text'] for part in value.split('\n') if len(part.strip()) >= 15)]
-        cited = value + '\n' + ' '.join('['+str(r).strip('[]')+']' for r in refs)
-        errors = citation_issues(cited, excerpts)
+        norm_value, unknown_errors = _normalize_chunk_refs(value, by_chunk_id)
+        norm_refs: list[str] = []
+        for r in refs:
+            token = str(r).strip().strip('[]').strip()
+            m_ref = _CHUNK_REF_ITEM_RE.match(token)
+            if m_ref:
+                cid, explicit_page = m_ref.group(1), m_ref.group(2)
+                entry = by_chunk_id.get(cid)
+                if entry is None:
+                    unknown_errors.append(f'引用了不存在的片段 [{cid}]。')
+                    norm_refs.append(token)
+                else:
+                    norm_refs.append(_format_chunk_tag(entry, explicit_page))
+            else:
+                norm_refs.append(r)
+        cited = norm_value + '\n' + ' '.join('['+str(r).strip('[]')+']' for r in norm_refs)
+        errors = list(dict.fromkeys(unknown_errors + citation_issues(cited, excerpts)))
         if errors:
             data[field] = ''
             issues.extend(f'{field}: {error}' for error in errors)
         else:
-            evidence[field] = refs
+            data[field] = norm_value
+            evidence[field] = norm_refs
     data['field_evidence'] = evidence
     keywords = data.get('keywords')
     data['keywords'] = [v for v in keywords if isinstance(v, str)] if isinstance(keywords, list) else []

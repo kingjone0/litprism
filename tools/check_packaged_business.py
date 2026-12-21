@@ -336,6 +336,8 @@ def exercise(exe, home, provider):
         print('Two PDF imports and verification guards passed', flush=True)
         pid = api('providers', {'name': 'Offline', 'base_url': f'http://127.0.0.1:{provider.server_port}/v1',
                                 'chat_model': 'fixture'})['id']
+        if os.name == 'nt':
+            assert api('providers')['secrets']['backend'] == 'dpapi'
         api(f'providers/{pid}/models', {'models': [{'model_id': 'fixture', 'window_tokens': 1000000,
                                                     'max_output_tokens': 384000}]}, method='PUT')
         api(f'providers/{pid}/active', {'model_id': 'fixture'})

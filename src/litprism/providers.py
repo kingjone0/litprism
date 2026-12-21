@@ -176,7 +176,7 @@ class Provider:
 
     @property
     def has_key(self) -> bool:
-        return self.api_key_mask not in ("未配置", "")
+        return self.api_key_mask not in ("未配置", "", "无法解密")
 
     @property
     def status_label(self) -> str:
