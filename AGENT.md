@@ -4,9 +4,9 @@
 
 ## 当前执行点
 
-桌面 Python 后台已在迁移前独占目标 SQLite 库。旧版 Electron 先运行时应保留 v17 并提示退出占用程序。新版先运行时旧版不能打开同库。需要 CLI、MCP 或直接查询 SQLite 时先关闭桌面端，在线备份走应用内入口。并发保护的双向实测见[当前状态](docs/当前实现与验收状态.md#桌面数据库并发保护)，此前的 `ce39feb` 安装包不含此保护。
+2026-12-26，`codex-work` 的 `5f79928` 已通过 [Windows 安装与双版本互斥验收](https://github.com/kingjone0/litprism/actions/runs/51901304367)。旧版 Electron 先开时阻止迁移，新版先开时旧版不能打开同库。强制退出后重开、v17 → v18 迁移和依次卸载保留数据均通过。CLI、MCP 或直接查询同库前先关闭桌面端，在线备份走应用内入口。候选包校验值见[当前状态](docs/当前实现与验收状态.md#桌面数据库并发保护)。
 
-2026-12-26，`codex-work` 的 `ce39feb` 已通过 [GitHub Windows 双任务验收](https://github.com/kingjone0/litprism/actions/runs/51898904860)，包括全新安装、重装和 Electron v1.0.0 → Tauri 迁移、共存与卸载数据保留。正式发布仍为 Electron v1.0.0。下一步核对发布版本号和升级说明，明确双版本避免并发写入、v18 备份不能由旧版恢复。
+正式发布仍为 Electron v1.0.0。下一步区分 Tauri 候选版与 Electron 正式版版本号，补齐升级前备份、切换使用和回退说明。旧版不能恢复 v18 备份。
 
 `8b0b5b9` 已提交的改动包括① 修复 Electron v1.0.0 → Tauri 迁移的阻断级 **DPAPI 回归**（`src/litprism/secrets.py` 改用标准库 `ctypes` 直调 `crypt32.dll`，零新增依赖，解密失败掩码改为 `无法解密`）；② 新增非阻塞旧版 Electron 共存检测与可关闭横幅（`main.rs` + `app.js`/`app.css`，仅未设置 `LITPRISM_HOME` 时启用）；③ 实现 Tauri **无边框单层标题栏（方案 A）**（`main.rs` 设 `.decorations(allowed_port.is_none())` 并以 `CapabilityBuilder` 仅向当前精确回环端口开放 6 项 `core:window` 权限，仅 `frameless=1` 时挂载自绘 `— □ ×`、拖拽与双击最大化）；④ 修复 `app.js` 第 821 行多余 `</div>`、`downloadFile()` 漏传 `X-LitPrism-Token`（桌面端标注导出曾 401）、`ingest.py` Markdown `# ` 标题前缀剥离与正文误提取为 PDF 作者、以及 `tools/check_n10.cjs` 3 项持久对比断言漂移（56/56 全通过）；⑤ 补齐**阅读标注导出 v2**（`GET /api/annotations/export` 支持跨论文与按论文导出 Markdown/CSV，全局「阅读标注」视图新增筛选与导出按钮）；⑥ 干净 Python 3.13.14 独立 venv 重建最终 Tauri 候选包（32.84 MiB，`e364be141fa6...`，`sidecar`: `1e0374b9b786...`，冷启动 `1.05s`，零 `win32crypt`/`pywin32`）；已于 2026-12-21 完成损坏 DPAPI 提示与孤字折行修复、`[c_...]` 引用标签安全归一与提示收紧（`extract.py`/`plan.py`，真实 `s2` 4,803 字符 JSON 离线回放 `0` 错误 `29` 条陈述全留）、空作者隐藏与对比表首列 `9.5rem`（`workflows.js`/`app.css`），复过全量 `pytest` **1,721 通过 / 2 跳过**、默认工作流、N10 **56/56**、`check_packaged_business.py`；并完成 **DeepSeek V4.1 Flash 真实模型验收**（多轮问答 82–83% 缓存命中、N01 11/11 全成功 52 支持/2 待核对、`compare-v2-scoped-clauses` 409 续跑 28/28 支持且缓存命中 99.91%、以及 `6bfe6d0` 两条拆分条款真实独立判定 `17.3s` 2 支持/2 缺项待核对且未送审），截图 `_selftest.live-reverify-20261221/shots/04,06*.png` 确认两处 UI 瑕疵已消除。重跑 N01 时 `d1` 已直接输出 `[P#]`，`d2` 遭遇上游网关 `LLMError`（301s）并按预期安全落盘 `failed`。默认超时保持不变，推理模型按需显式配置 `llm.timeout` / `LITPRISM_REVIEW_READ_TIMEOUT`。详见[当前状态](docs/当前实现与验收状态.md#electron-v100--tauri-跨版本迁移验收)。
 
