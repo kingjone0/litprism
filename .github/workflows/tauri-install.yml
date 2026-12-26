@@ -2,6 +2,11 @@ name: Tauri Windows install
 
 on:
   workflow_dispatch:
+    inputs:
+      check_tauri_upgrade:
+        description: 'Check the pinned 5f79928 → 1.1.0 upgrade while the baseline artifact is available'
+        type: boolean
+        default: false
   push:
     branches: [codex-work]
     paths:
@@ -13,6 +18,8 @@ on:
       - src/litprism/web/static/app.js
       - src/litprism/web/static/app.css
       - tools/check_tauri_install.py
+      - tools/check_tauri_upgrade.py
+      - tools/check_tauri_window.ps1
       - tools/check_packaged_business.py
       - tools/check_electron_to_tauri_migration.py
       - tools/check_electron_to_tauri_install.py
@@ -71,6 +78,47 @@ jobs:
           path: |
             packaging/installer/LitPrism_*_x64-setup.exe
             packaging/installer/tauri-release-manifest.json
+
+  tauri-upgrade:
+    if: inputs.check_tauri_upgrade || contains(github.event.head_commit.message, '[tauri-upgrade]')
+    needs: windows
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tauri-candidate
+          path: ${{ runner.temp }}/tauri-old
+          run-id: 51901304367
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tauri-candidate
+          path: ${{ runner.temp }}/tauri-candidate
+      - name: Prepare upgrade checks
+        run: |
+          python -m pip install --only-binary=:all: -r packaging/requirements-tauri.txt
+      - name: Install 1.0.0, upgrade in place, inspect windows and restore pre-upgrade backup
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python tools/check_tauri_upgrade.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-checks
+          path: ${{ runner.temp }}/window-checks/*.png
+          retention-days: 3
 
   electron-migration:
     needs: windows

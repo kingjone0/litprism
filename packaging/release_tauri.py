@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from contextlib import closing
@@ -253,6 +254,9 @@ def main() -> int:
     args = parser.parse_args()
 
     state = git_state()
+    version = tomllib.loads((TAURI_CRATE / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if json.loads((TAURI_CRATE / "tauri.conf.json").read_text(encoding="utf-8"))["version"] != version:
+        raise SystemExit("Tauri 与 Cargo 版本不一致")
     environment = build_environment()
     print(f"提交 {state['commit'] or '?'}{'（工作区有未提交改动）' if state['dirty'] else ''}", flush=True)
 
@@ -264,9 +268,12 @@ def main() -> int:
     smoke = None if args.skip_smoke else smoke_onedir()
     hashes = stage_sidecar_for_tauri()
     installer = build_tauri_nsis()
+    if installer.name != f"LitPrism_{version}_x64-setup.exe":
+        raise SystemExit(f"安装包名称与 Tauri 版本 {version} 不符")
 
     manifest = {
         "route": "B (Tauri 2 + Python onedir)",
+        "version": version,
         "git": state,
         "environment": environment,
         "sidecar_reused": args.skip_sidecar,

@@ -310,8 +310,11 @@ fn main() {
                                     elapsed_ms, hs.port, hs.pid
                                 ),
                             );
-                            let mut fragment =
-                                format!("#t={}&frameless=1", url_encode_simple(&hs.token));
+                            let mut fragment = format!(
+                                "#t={}&frameless=1&tauri_version={}",
+                                url_encode_simple(&hs.token),
+                                env!("CARGO_PKG_VERSION")
+                            );
                             let isolated = std::env::var_os("LITPRISM_HOME")
                                 .filter(|v| !v.is_empty())
                                 .is_some();

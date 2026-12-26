@@ -194,6 +194,10 @@ function short(s, n = 60) {
 /* Electron 加载后台同源页面，token 来自 URL fragment。
    保留显式预置环境的兼容入口，在解析完成后再发请求。 */
 const { promise: ENV_READY, resolve: resolveEnv } = Promise.withResolvers();
+const tauriVersion = new URLSearchParams(location.hash.slice(1)).get('tauri_version');
+function displayedVersion() {
+  return /^\d+\.\d+\.\d+$/.test(tauriVersion) ? tauriVersion : (S.status?.config?.app?.version || '1.0.0');
+}
 
 window.__setLitPrismEnv = function (cfg) {
   window.__LITPRISM__ = cfg || {};
@@ -2664,7 +2668,7 @@ function settingsBody(key, c) {
 
     case 'about':
       return row('版本', '应用与数据库 schema 版本。',
-          `<div class="mono" style="font-size:12px">v1.0.0 · schema v${S.status?.schema_version ?? '—'}</div>`) +
+          `<div class="mono" style="font-size:12px">v${esc(displayedVersion())} · schema v${S.status?.schema_version ?? '—'}</div>`) +
         row('上下文窗口', '当前生效模型的窗口。决定长论文能否「全文驻留」—— 只有驻留时，多次调用才能共享缓存前缀。',
           `<div class="row" style="gap:6px">
             <span class="mono" style="font-size:12px">${fmtNum(S.status?.window?.window)} token</span>
@@ -3635,7 +3639,7 @@ async function boot() {
 
   try {
     S.status = await api('/api/status');
-    $('#brandVersion').textContent = 'v' + (S.status.config?.app?.version || '1.0.0');
+    $('#brandVersion').textContent = 'v' + displayedVersion();
   } catch (e) {
     toast('无法连接后端：' + e.message, true);
   }
