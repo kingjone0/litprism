@@ -15,6 +15,19 @@ def _load(script='release.py'):
     return module
 
 
+def test_tauri_rejects_inconsistent_versions(tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    release = _load("release_tauri.py")
+    monkeypatch.setattr(release, "TAURI_CRATE", tmp_path)
+    (tmp_path / "Cargo.toml").write_text('[package]\nversion = "1.1.0"', encoding="utf-8")
+    config = tmp_path / "tauri.conf.json"
+    config.write_text('{"version": "1.0.0"}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="版本不一致"):
+        release.desktop_version()
+    config.write_text('{"version": "1.1.0"}', encoding="utf-8")
+    assert release.desktop_version() == "1.1.0"
+
+
 def test_tauri_allows_only_nsis_bundle_marker_change(tmp_path):
     release = _load('release_tauri.py')
     built = tmp_path / 'built.exe'

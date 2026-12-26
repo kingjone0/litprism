@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 import winreg
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from check_packaged_business import backend, check_business, verify_study
@@ -48,10 +48,28 @@ def install(folder: Path, version: str) -> str:
     return sha256(SHELL)
 
 
+@contextmanager
+def window_home():
+    tmp = tempfile.TemporaryDirectory(prefix="litprism-window-")
+    try:
+        yield Path(tmp.name).resolve()
+    finally:
+        # WebView2 can hold the profile cache briefly after the shell exits.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                tmp.cleanup()
+                break
+            except OSError as exc:
+                # Sharing violation, or a cache entry recreated during cleanup.
+                if getattr(exc, "winerror", None) not in (32, 145) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.25)
+
+
 def capture_window(output: Path, busy: bool) -> None:
     # Keep all screenshots independent of the fixture library and provider state.
-    with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp).resolve()
+    with window_home() as home:
         log = home / "shell.log"
         env = {k: v for k, v in os.environ.items() if not k.startswith("LITPRISM_")}
         env.update(LITPRISM_HOME=str(home), LITPRISM_SHELL_LOG=str(log),

@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from contextlib import closing
@@ -247,6 +246,16 @@ def build_tauri_nsis() -> Path:
     return dest
 
 
+def desktop_version() -> str:
+    # Only the pinned packaging environment needs Python 3.11+ tomllib.
+    import tomllib
+
+    version = tomllib.loads((TAURI_CRATE / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if json.loads((TAURI_CRATE / "tauri.conf.json").read_text(encoding="utf-8"))["version"] != version:
+        raise SystemExit("Tauri 与 Cargo 版本不一致")
+    return version
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="路线 B：Tauri 2 + Python onedir 一键打包与校验")
     parser.add_argument("--skip-sidecar", action="store_true", help="跳过 PyInstaller，复用现有 dist/litprism-sidecar")
@@ -254,9 +263,7 @@ def main() -> int:
     args = parser.parse_args()
 
     state = git_state()
-    version = tomllib.loads((TAURI_CRATE / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    if json.loads((TAURI_CRATE / "tauri.conf.json").read_text(encoding="utf-8"))["version"] != version:
-        raise SystemExit("Tauri 与 Cargo 版本不一致")
+    version = desktop_version()
     environment = build_environment()
     print(f"提交 {state['commit'] or '?'}{'（工作区有未提交改动）' if state['dirty'] else ''}", flush=True)
 
