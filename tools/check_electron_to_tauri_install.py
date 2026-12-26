@@ -21,6 +21,7 @@ from check_electron_to_tauri_migration import (
     MigrationFixture,
     _build_v17_baseline,
     _verify_v18_migration,
+    check_concurrent_access,
     check_study_retained,
     db_snapshot,
     sha256,
@@ -155,6 +156,7 @@ def main() -> None:
             subprocess.run(f'"{setup}" /S', check=True, timeout=150)
             assert _tauri_registered_dir() == TAURI_HOME
             assert all(p.is_file() for p in TAURI_SHORTCUTS)
+            check_concurrent_access(electron_sidecar, TAURI_HOME / "sidecar/litprism-sidecar.exe")
             log_path = Path(tmp) / "tauri-shell.log"
             log_with_legacy = _launch_and_read_log(TAURI_HOME / "litprism-desktop.exe", log_path)
             assert "legacy Electron installation detected" in log_with_legacy, log_with_legacy

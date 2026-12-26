@@ -186,7 +186,10 @@ def smoke_onedir() -> dict:
         if any(part.lower() in ("_internal",) or part.upper().startswith("_MEI") for part in resolved.parts):
             raise RuntimeError(f"库落进解包/只读目录：{db_path}")
 
-        with closing(sqlite3.connect(db_path)) as con:
+        # Desktop owns the database exclusively until process exit.
+        proc.terminate()
+        proc.wait(timeout=10)
+        with closing(sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)) as con:
             ver = int(con.execute("PRAGMA user_version").fetchone()[0])
             has_role = any(r[1] == "section_role" for r in con.execute("PRAGMA table_info(chunks)"))
         if ver != want or not has_role:

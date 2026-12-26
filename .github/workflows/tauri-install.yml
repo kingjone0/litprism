@@ -6,6 +6,9 @@ on:
     branches: [codex-work]
     paths:
       - .github/workflows/tauri-install.yml
+      - src/litprism/db.py
+      - src/litprism/sidecar.py
+      - src/litprism/web/server.py
       - src/litprism/secrets.py
       - src/litprism/web/static/app.js
       - src/litprism/web/static/app.css

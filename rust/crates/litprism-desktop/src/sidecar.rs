@@ -247,6 +247,10 @@ impl SidecarManager {
             let mut sent = false;
             for line in reader.lines().map_while(Result::ok) {
                 if !sent {
+                    if line == "LITPRISM_DATABASE_BUSY" {
+                        let _ = tx.send(Err("论文库正在使用中。请先退出旧版 Electron、其他文献棱镜窗口或占用该库的工具，再重新启动。".to_string()));
+                        return;
+                    }
                     if let Some(payload) = line.strip_prefix(HANDSHAKE_PREFIX) {
                         let _ = tx.send(parse_handshake(payload));
                         sent = true;
@@ -286,7 +290,7 @@ impl SidecarManager {
                     .ok()
                     .map(|b| b.join("\n"))
                     .unwrap_or_default();
-                if tail.is_empty() {
+                if tail.is_empty() || tail.trim() == msg {
                     Err(msg)
                 } else {
                     Err(format!("{msg}\n\n最近错误日志：\n{tail}"))

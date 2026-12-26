@@ -26,6 +26,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent
@@ -71,12 +72,31 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _stop_smoke_sidecar(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        # The onefile launcher owns a separate Python process holding SQLite.
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
 def smoke_sidecar() -> dict:
     """起打包件、等它就绪、看它建出来的库是不是当前 schema。"""
     want = code_schema_version()
     port = _free_port()
     home = Path(tempfile.mkdtemp(prefix="litprism-release-smoke-"))
     env = dict(os.environ, LOCALAPPDATA=str(home))
+    for key in list(env):
+        if key.startswith("LITPRISM_"):
+            del env[key]
     started = time.monotonic()
     proc = subprocess.Popen([str(SIDECAR), "--port", str(port), "--no-token"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -106,7 +126,8 @@ def smoke_sidecar() -> dict:
         if any(part.upper().startswith("_MEI") for part in resolved.parts):
             raise RuntimeError(f"库落进 PyInstaller 解包目录（frozen 路径回退）：{db_path}")
 
-        with sqlite3.connect(db_path) as conn:
+        _stop_smoke_sidecar(proc)
+        with closing(sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)) as conn:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             has_role = any(row[1] == "section_role" for row in conn.execute("PRAGMA table_info(chunks)"))
         if version != want:
@@ -114,11 +135,7 @@ def smoke_sidecar() -> dict:
         return {"schema": version, "db_path": str(db_path), "section_role": has_role,
                 "seconds": round(time.monotonic() - started, 1)}
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        _stop_smoke_sidecar(proc)
         shutil.rmtree(home, ignore_errors=True)
 
 

@@ -356,6 +356,47 @@ def sidecar_backend(
         _stop_sidecar(proc, real_pid)
 
 
+def _expect_busy(exe: Path, home: Path, *, legacy: bool) -> None:
+    _assert_not_default_home(home)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LITPRISM_") and not k.endswith("_API_KEY")}
+    env["LITPRISM_HOME"] = str(home)
+    proc = subprocess.Popen(
+        [str(exe), "--port", "0"], cwd=home, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        out, err = proc.communicate(timeout=45)
+        assert proc.returncode != 0 and b"LITPRISM_READY" not in out
+        if legacy:
+            assert b"database is locked" in err, "Legacy startup failed for an unexpected reason"
+        else:
+            assert proc.returncode == 23 and out.strip() == b"LITPRISM_DATABASE_BUSY"
+    finally:
+        if proc.poll() is None:
+            _stop_sidecar(proc, None)
+
+
+def check_concurrent_access(electron: Path, tauri: Path) -> dict:
+    """Exercise both launch orders on a disposable library, including forced exits."""
+    with tempfile.TemporaryDirectory(prefix="litprism-lock-") as tmp:
+        home = Path(tmp).resolve()
+        _assert_not_default_home(home)
+        db = home / "data/litprism.db"
+        with sidecar_backend(electron, home, onefile=True) as api:
+            _expect_busy(tauri, home, legacy=False)
+            assert api("ping")["pong"]
+        assert db_snapshot(db)["user_version"] == 17
+        with sidecar_backend(tauri, home) as api:
+            _expect_busy(electron, home, legacy=True)
+            marker = api("conversations", {"title": "Exclusive lock survived"})["id"]
+        with sidecar_backend(tauri, home) as api:
+            assert api(f"conversations/{marker}/messages")["items"] == []
+        snap = db_snapshot(db)
+        assert snap["user_version"] == 18 and snap["integrity"] == "ok" and not snap["foreign_key_errors"]
+        print("Exclusive database access verified in both launch orders and after forced exit", flush=True)
+        return {"legacy_first": True, "tauri_first": True, "restart_after_kill": True}
+
+
 def _build_v17_baseline(
     electron_exe: Path, home: Path, provider, *, allow_default_home: bool = False
 ) -> tuple[Study, str, bytes, dict]:
@@ -515,26 +556,30 @@ def _verify_v18_migration(
     results: dict = {}
 
     with sidecar_backend(tauri_exe, home, allow_default_home=allow_default_home) as api:
-        # 1. Confirm schema v18 upgrade and zero data loss.
-        snap = db_snapshot(home / "data/litprism.db")
-        assert snap["user_version"] == 18, snap
-        assert snap["integrity"] == "ok" and not snap["foreign_key_errors"], snap
-        assert {"compare_runs", "compare_run_calls"} <= set(snap["tables"])
-        added_tables = sorted(set(snap["tables"]) - set(before["counts_before"]) - {"chunks_fts_data", "chunks_fts_idx", "chunks_fts_content", "chunks_fts_docsize", "chunks_fts_config"})
-        missing_rows = {
-            t: (c, snap["counts"].get(t))
-            for t, c in before["counts_before"].items()
-            if snap["counts"].get(t) != c
-        }
-        assert not missing_rows, f"Row count changed after v17->v18 migration: {missing_rows}"
-        assert sha256(secrets_path) == before["secrets_sha256"], "secrets.json unexpectedly mutated on migration"
-        assert sha256(config_path) == before["config_sha256"], "config.yaml unexpectedly mutated on migration"
-        results["schema_after"] = snap["user_version"]
-        results["table_count_after"] = len(snap["tables"])
-        results["added_tables"] = added_tables
-        results["row_counts_exact_match"] = True
-        results["secrets_and_config_untouched"] = True
+        # Close the exclusive sidecar before inspecting SQLite directly.
+        api("status")
 
+    # 1. Confirm schema v18 upgrade and zero data loss.
+    snap = db_snapshot(home / "data/litprism.db")
+    assert snap["user_version"] == 18, snap
+    assert snap["integrity"] == "ok" and not snap["foreign_key_errors"], snap
+    assert {"compare_runs", "compare_run_calls"} <= set(snap["tables"])
+    added_tables = sorted(set(snap["tables"]) - set(before["counts_before"]) - {"chunks_fts_data", "chunks_fts_idx", "chunks_fts_content", "chunks_fts_docsize", "chunks_fts_config"})
+    missing_rows = {
+        t: (c, snap["counts"].get(t))
+        for t, c in before["counts_before"].items()
+        if snap["counts"].get(t) != c
+    }
+    assert not missing_rows, f"Row count changed after v17->v18 migration: {missing_rows}"
+    assert sha256(secrets_path) == before["secrets_sha256"], "secrets.json unexpectedly mutated on migration"
+    assert sha256(config_path) == before["config_sha256"], "config.yaml unexpectedly mutated on migration"
+    results["schema_after"] = snap["user_version"]
+    results["table_count_after"] = len(snap["tables"])
+    results["added_tables"] = added_tables
+    results["row_counts_exact_match"] = True
+    results["secrets_and_config_untouched"] = True
+
+    with sidecar_backend(tauri_exe, home, allow_default_home=allow_default_home) as api:
         # 2. Confirm DPAPI secret decrypts cleanly and is never leaked.
         providers_resp = api("providers")
         status_resp = api("status")
@@ -576,9 +621,6 @@ def _verify_v18_migration(
         new_res = wait_task(api, new_cid)
         assert new_res["data"]["_citation_check"]["passed"]
         assert api(f"compare-runs/{new_cid}/result")["data"]["_compare_run_id"] == new_cid
-        with closing(sqlite3.connect((home / "data/litprism.db").as_uri() + "?mode=ro", uri=True)) as con:
-            assert con.execute("SELECT count(*) FROM compare_runs WHERE id=?", (new_cid,)).fetchone()[0] == 1
-            assert con.execute("SELECT count(*) FROM compare_run_calls WHERE run_id=?", (new_cid,)).fetchone()[0] >= 2
         results["new_v18_compare_verified"] = new_cid
 
         # 7. Export a v18 backup (for backward probe later).
@@ -601,11 +643,12 @@ def _verify_v18_migration(
         assert api("backups/activate", {"target": str(restored)})["requires_restart"]
         results["v17_backup_restore_and_switch_verified"] = True
 
+    with closing(sqlite3.connect((home / "data/litprism.db").as_uri() + "?mode=ro", uri=True)) as con:
+        assert con.execute("SELECT count(*) FROM compare_runs WHERE id=?", (new_cid,)).fetchone()[0] == 1
+        assert con.execute("SELECT count(*) FROM compare_run_calls WHERE run_id=?", (new_cid,)).fetchone()[0] >= 2
     # 9. Open restored v17 directory with Tauri v18; confirm upgrade + missing-secret safety (no mock fallback).
     with sidecar_backend(tauri_exe, home, data=restored, allow_default_home=allow_default_home) as api:
         assert not api("backups/status")["requires_restart"]
-        snap_r = db_snapshot(restored / "litprism.db")
-        assert snap_r["user_version"] == 18 and snap_r["integrity"] == "ok" and not snap_r["foreign_key_errors"]
         verify_study(api, study)
         assert len(api(f"conversations/{before['multi_turn_conv_id']}/messages")["items"]) == 4
         # N08 rule: secrets are NOT migrated in backup archives; missing key must NOT fall back to mock.
@@ -614,6 +657,8 @@ def _verify_v18_migration(
         assert not (restored / "secrets.json").exists()
         results["restored_v17_upgraded_and_secrets_not_copied"] = True
 
+    snap_r = db_snapshot(restored / "litprism.db")
+    assert snap_r["user_version"] == 18 and snap_r["integrity"] == "ok" and not snap_r["foreign_key_errors"]
     return v18_backup, pre_activate_config, results
 
 
@@ -676,6 +721,7 @@ def main() -> int:
         "packaging_audit": _packaging_audit(),
     }
 
+    report["concurrent_access"] = check_concurrent_access(electron_exe, tauri_exe)
     with tempfile.TemporaryDirectory(prefix="litprism-e2t-") as tmp_dir, ThreadingHTTPServer(
         ("127.0.0.1", 0), MigrationFixture
     ) as provider:

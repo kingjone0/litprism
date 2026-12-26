@@ -143,18 +143,20 @@ fn url_encode_simple(s: &str) -> String {
     out
 }
 
-fn error_data_url(message: &str) -> String {
-    let escaped = message
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><body style=\"margin:0;background:#141413;color:#f07171;\
-         font:14px/1.7 -apple-system,'Segoe UI','Microsoft YaHei',sans-serif;padding:32px\">\
-         <h3 style=\"margin:0 0 12px\">后台服务启动失败</h3>\
-         <pre style=\"white-space:pre-wrap;color:#c7c2b8\">{escaped}</pre></body>"
-    );
-    format!("data:text/html;charset=utf-8,{}", url_encode_simple(&html))
+fn startup_error_script(message: &str) -> String {
+    let text = serde_json::Value::String(message.into());
+    format!(r#"(() => {{
+        if (location.href !== 'about:blank') return;
+        const render = () => {{
+            document.body.style.cssText = 'padding:32px;color:#242832;font:16px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere';
+            const heading = document.createElement('h2');
+            heading.textContent = '文献棱镜未能启动';
+            document.body.replaceChildren(heading, document.createTextNode({text}));
+            document.title = '文献棱镜未能启动';
+        }};
+        if (document.body) render();
+        else document.addEventListener('DOMContentLoaded', render, {{once:true}});
+    }})()"#)
 }
 
 fn main() {
@@ -228,6 +230,7 @@ fn main() {
 
             let sentinel_cleared = Arc::new(AtomicBool::new(false));
 
+            let mut startup_error = None;
             let (target_url, allowed_port): (String, Option<u16>) = match rust_mode {
                 #[cfg(feature = "experimental-axum")]
                 true => {
@@ -338,7 +341,8 @@ fn main() {
                         Err(err_msg) => {
                             log_line(&setup_log, &format!("sidecar startup failed: {err_msg}"));
                             let _ = fs::remove_file(&sentinel);
-                            (error_data_url(&err_msg), None)
+                            startup_error = Some(startup_error_script(&err_msg));
+                            ("about:blank".into(), None)
                         }
                     }
                 }
@@ -404,7 +408,14 @@ fn main() {
                 builder = builder.additional_browser_args(args_str);
             }
 
-            let _win = builder.build()?;
+            if let Some(script) = &startup_error {
+                builder = builder.initialization_script(script);
+            }
+            let win = builder.build()?;
+            if let Some(script) = startup_error {
+                // WebView2 can reuse its initial blank document without navigation.
+                win.eval(&script)?;
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

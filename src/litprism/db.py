@@ -86,10 +86,30 @@ def material_label(level: str | None) -> str:
     return MATERIAL_LABELS.get((level or 'unknown').strip().lower(), '完整度未知')
 
 
+class DatabaseInUse(RuntimeError):
+    """A desktop session could not acquire the database before migration."""
+
+
+def _claim_desktop_database(con: sqlite3.Connection) -> None:
+    # v1.0.0 knows nothing about application lock files. Take the SQLite
+    # lock before even reading user_version, and retain it across commits.
+    try:
+        mode = con.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone()[0]
+        if mode.lower() != "exclusive":
+            raise RuntimeError("无法启用桌面数据库独占模式")
+        con.execute("BEGIN EXCLUSIVE")
+        con.commit()
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise DatabaseInUse("论文库正在使用中。请先退出旧版 Electron、其他文献棱镜窗口或占用该库的工具，再重新启动。") from exc
+        raise
+
+
 class KnowledgeBase:
     """本地论文知识库。线程内复用同一个连接。"""
 
-    def __init__(self, cfg: Config | None = None, db_path: str | Path | None = None):
+    def __init__(self, cfg: Config | None = None, db_path: str | Path | None = None,
+                 *, desktop_exclusive: bool = False):
         self.cfg = cfg or Config()
         self.cfg.ensure_dirs()
         self.db_path = Path(db_path) if db_path else self.cfg.db_path
@@ -97,7 +117,13 @@ class KnowledgeBase:
         self._con.row_factory = sqlite3.Row
         self._tx_lock = threading.RLock()
         self._tx_depth = 0
-        self.migrations_applied = _schema.init_schema(self._con)
+        try:
+            if desktop_exclusive:
+                _claim_desktop_database(self._con)
+            self.migrations_applied = _schema.init_schema(self._con)
+        except Exception:
+            self._con.close()
+            raise
 
     # ------------------------------------------------------------------
     @contextmanager

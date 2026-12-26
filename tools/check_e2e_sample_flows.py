@@ -574,18 +574,18 @@ def main() -> int:
             restored = Path(browser_state["restored_dir"])
             with launch_sidecar(exe, home, data_dir=restored) as (base2, _tok2, sess2):
                 assert not sess2.get(base2 + "/api/backups/status").json()["requires_restart"]
-                with closing(sqlite3.connect((restored / "litprism.db").as_uri() + "?mode=ro", uri=True)) as con:
-                    assert con.execute("PRAGMA user_version").fetchone()[0] == 18
-                    assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-                    assert not con.execute("PRAGMA foreign_key_check").fetchall()
                 papers = sess2.get(base2 + "/api/papers").json()["items"]
                 assert len(papers) == 4, len(papers)  # 3 PDFs (dedup blocked 04) + 1 MD note
                 # N08: secrets are not copied; missing secret must not fall back to mock.
                 pv = sess2.get(base2 + "/api/providers").json()
                 assert pv["secrets"]["count"] == 0 and not pv["items"][0]["has_key"]
                 assert not (restored / "secrets.json").exists()
-                summary["restored_restart_verified"] = True
-                print("   Restart on N08-restored dir OK (4 papers, v18, integrity ok, 0 secrets)", flush=True)
+            with closing(sqlite3.connect((restored / "litprism.db").as_uri() + "?mode=ro", uri=True)) as con:
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 18
+                assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                assert not con.execute("PRAGMA foreign_key_check").fetchall()
+            summary["restored_restart_verified"] = True
+            print("   Restart on N08-restored dir OK (4 papers, v18, integrity ok, 0 secrets)", flush=True)
         finally:
             provider.stream_release.set()
             provider.shutdown()

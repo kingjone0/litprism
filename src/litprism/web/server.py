@@ -68,11 +68,12 @@ class SearchReq(BaseModel):
     limit: int = 8
 
 
-def create_app(cfg: Config) -> FastAPI:
+def create_app(cfg: Config, *, kb: KnowledgeBase | None = None) -> FastAPI:
     from fastapi.staticfiles import StaticFiles
 
     app = FastAPI(title="文献棱镜 LitPrism", version="1.0.0")
-    kb = KnowledgeBase(cfg)
+    if kb is None:
+        kb = KnowledgeBase(cfg)
     from ..whitelist import Whitelist
     verifier = PaperVerifier(cfg, Whitelist(kb))
     config_lock = threading.Lock()

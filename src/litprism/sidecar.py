@@ -14,7 +14,8 @@
 持有本次 token 的请求才可访问数据，这是本地单机应用的最小访问控制。
 Electron 直接加载后台提供的同源页面，不需要跨源放行。
 
-握手行之前、之后的 stdout 内容（uvicorn 日志等）外壳都会忽略。
+数据库已被占用时只输出 LITPRISM_DATABASE_BUSY 并退出，不生成就绪握手。
+其余 stdout 内容（uvicorn 日志等）外壳都会忽略。
 """
 
 from __future__ import annotations
@@ -57,11 +58,23 @@ def main() -> int:
 
     # stdout 在握手前只允许握手行通过 —— uvicorn 的日志强制走 stderr
     from .config import load_config
+    from .db import DatabaseInUse, KnowledgeBase
     from .web.server import create_app
 
     cfg = load_config()
-    app = create_app(cfg)
+    try:
+        kb = KnowledgeBase(cfg, desktop_exclusive=True)
+    except DatabaseInUse as exc:
+        print("LITPRISM_DATABASE_BUSY", flush=True)
+        print(str(exc), file=sys.stderr, flush=True)
+        return 23
+    try:
+        return _serve(create_app(cfg, kb=kb), args)
+    finally:
+        kb.close()
 
+
+def _serve(app, args: argparse.Namespace) -> int:
     token = "" if args.no_token else secrets.token_urlsafe(24)
     harden(app, token)
 
