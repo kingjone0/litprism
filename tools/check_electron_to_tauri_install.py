@@ -21,8 +21,10 @@ from check_electron_to_tauri_migration import (
     MigrationFixture,
     _build_v17_baseline,
     _verify_v18_migration,
+    check_study_retained,
     db_snapshot,
     sha256,
+    study_fingerprints,
 )
 from check_rust_phase1_parity import ROOT, check_desktop_shell
 
@@ -49,7 +51,8 @@ def _tauri_registered_dir() -> Path | None:
         return None
 
 
-def _check_retained(config_hash: str, secrets_hash: str, study) -> None:
+def _check_retained(config_hash: str, secrets_hash: str, study, fingerprints: dict[str, str]) -> None:
+    check_study_retained(TAURI_HOME, fingerprints)
     assert sha256(CONFIG) == config_hash
     assert sha256(TAURI_HOME / "data/secrets.json") == secrets_hash
     for root in (TAURI_HOME / "data", TAURI_HOME / "restored-v17"):
@@ -169,6 +172,7 @@ def main() -> None:
                 allow_default_home=True,
             )
             assert after["dpapi_secret_reused"] and after["legacy_study_verified"]
+            fingerprints = study_fingerprints(TAURI_HOME)
             config_hash = sha256(CONFIG)
             secrets_hash = sha256(TAURI_HOME / "data/secrets.json")
             release_tauri.verify_sidecar(TAURI_HOME / "sidecar", manifest["sidecar"]["files"])
@@ -185,12 +189,12 @@ def main() -> None:
             assert (TAURI_HOME / "litprism-desktop.exe").is_file()
             assert (TAURI_HOME / "sidecar/litprism-sidecar.exe").is_file()
             assert all(p.is_file() for p in TAURI_SHORTCUTS)
-            _check_retained(config_hash, secrets_hash, study)
+            _check_retained(config_hash, secrets_hash, study, fingerprints)
             log_after = _launch_and_read_log(TAURI_HOME / "litprism-desktop.exe", log_path)
             assert "legacy Electron installation detected" not in log_after, log_after
             print("Electron removal verified: Tauri, shortcuts, DB, DPAPI secrets & attachments intact; notice cleared", flush=True)
             _uninstall_tauri()
-            _check_retained(config_hash, secrets_hash, study)
+            _check_retained(config_hash, secrets_hash, study, fingerprints)
             print("Tauri uninstall verified: binaries/shortcuts/registration removed; migrated data retained", flush=True)
         finally:
             provider.release.set()

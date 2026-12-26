@@ -182,6 +182,35 @@ def db_snapshot(db_path: Path) -> dict:
     }
 
 
+def study_fingerprints(home: Path) -> dict[str, str]:
+    """Read both closed fixture databases without opening a missing DB for writing."""
+    tables = (
+        "conversations", "messages", "chat_runs", "chat_run_calls",
+        "semantic_runs", "semantic_reviews", "evidence_sources",
+        "annotations", "deliverables", "compare_runs", "compare_run_calls",
+    )
+    result = {}
+    for directory in ("data", "restored-v17"):
+        db = home / directory / "litprism.db"
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            for table in tables:
+                # Sort encoded records so physical SQLite row order is immaterial.
+                rows = sorted(json.dumps(row) for row in con.execute(f'SELECT * FROM "{table}"'))
+                key = f"{directory}/{table}"
+                # The v17 archive predates the new persistent comparison.
+                expected_empty = directory == "restored-v17" and table.startswith("compare_")
+                assert bool(rows) != expected_empty, f"Unexpected fixture row count: {key} ({len(rows)})"
+                result[key] = hashlib.sha256("\n".join(rows).encode()).hexdigest()
+    return result
+
+
+def check_study_retained(home: Path, expected: dict[str, str]) -> None:
+    actual = study_fingerprints(home)
+    changed = sorted(key for key in expected if actual.get(key) != expected[key])
+    assert not changed, f"Migrated study records changed: {changed}"
+    assert not (home / "restored-v17/secrets.json").exists(), "Unexpected restored secrets"
+
+
 def _assert_not_default_home(home: Path) -> None:
     forbidden = []
     if os.environ.get("LOCALAPPDATA"):
@@ -268,6 +297,9 @@ def sidecar_backend(
         and env.get("RUNNER_OS") == "Windows"
     ):
         raise RuntimeError("Migration check must never use the default user directory outside GitHub-hosted Windows")
+    # Silent Electron installation creates the binaries, but first launch
+    # still needs an existing cwd. Never create it before the default-home guard.
+    home.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         [str(exe), "--port", "0"],
         env=env,
@@ -332,6 +364,10 @@ def _build_v17_baseline(
         disabled = {name: {"enabled": False} for name, src in sources.items() if "enabled" in src}
         api("config", {"sources": disabled}, method="PATCH")
 
+    # v1.0.0 predates 6995502: the running verifier keeps its initial sources.
+    # Restart before uploading fixtures so the baseline stays offline.
+    with sidecar_backend(electron_exe, home, onefile=True, allow_default_home=allow_default_home) as api:
+        assert not api("status")["sources"], "Electron verification sources still active"
         papers = [upload(api, "Orchid Sequence Study", 2), upload(api, "Cobalt Network Experiment", 4)]
         ids = [p.id for p in papers]
         assert len(set(ids)) == 2
@@ -643,7 +679,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="litprism-e2t-") as tmp_dir, ThreadingHTTPServer(
         ("127.0.0.1", 0), MigrationFixture
     ) as provider:
-        home = Path(tmp_dir).resolve()
+        # Exercise the same missing data root as a fresh silent install.
+        home = Path(tmp_dir).resolve() / "LitPrism"
         _assert_not_default_home(home)
         provider.lock = threading.Lock()
         provider.auth_headers = []
@@ -676,11 +713,14 @@ def main() -> int:
                 flush=True,
             )
 
+            fingerprints = study_fingerprints(home)
             print("== 3/3 Backward coexistence probe (copy of migrated v18 dir) ==", flush=True)
             coexist = _probe_backward_coexistence(
                 electron_exe, home, v18_backup, pre_activate_config
             )
             report["backward_coexistence_probe"] = coexist
+            check_study_retained(home, fingerprints)
+            report["source_tables_unchanged_after_copy_probe"] = sorted(fingerprints)
             print(f"   Probe: {json.dumps(coexist, ensure_ascii=False)}", flush=True)
         finally:
             provider.release.set()
