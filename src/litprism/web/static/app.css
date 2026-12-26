@@ -2381,6 +2381,90 @@ kbd { font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
 .chat-run-list { max-block-size: 240px; overflow: auto; margin-top: 8px; }
 .chat-run-item { padding-block: 10px; overflow-wrap: anywhere; }
 .chat-run-item + .chat-run-item { border-block-start: 1px solid var(--border); }
+
+/* 低窗按可用高度布局。请求记录展开时覆盖消息区，保留原滚动位置。 */
+@media (max-height: 720px) {
+  .tabbar:has(#scopeChip) { height: 36px; }
+  .chat-layout {
+    container-type: size;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 0 minmax(0, 1fr) auto;
+    --run-summary-h: 30px;
+  }
+  .chat-layout:has(.chat-run-panel:not([hidden])) {
+    grid-template-rows: var(--run-summary-h) minmax(0, 1fr) auto;
+  }
+  .chat-run-panel {
+    grid-row: 1;
+    align-self: start;
+    z-index: 2;
+    margin: 0;
+    padding: 0 10px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .chat-run-panel > summary { line-height: var(--run-summary-h); }
+  .chat-run-panel[open] { background: var(--panel); box-shadow: var(--shadow-2); }
+  .chat-run-list { max-block-size: min(240px, 42cqh); margin: 0; overscroll-behavior: contain; }
+  .chat-run-panel .task-error:empty { display: none; }
+  #chatStream { grid-row: 2; padding-block: 6px; }
+  .chat-turn { margin-bottom: 12px; }
+  .chat-turn.from-assistant .chat-bubble { padding: 9px 12px; }
+
+  /* 输入和发送在第一行，模型、证据策略与占用在第二行。 */
+  #chatCompose {
+    grid-row: 3;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    align-items: center;
+    padding: 5px 0;
+  }
+  .composer, .composer-bar { display: contents; }
+  /* 边框覆盖整行，长草稿的滚动条留在发送按钮左侧。 */
+  #chatCompose::before {
+    content: "";
+    grid-area: 1 / 1 / 2 / -1;
+    align-self: stretch;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    pointer-events: none;
+  }
+  #chatCompose:has(.composer-input:focus)::before {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .composer-input {
+    grid-area: 1 / 1 / 2 / -1;
+    width: calc(100% - 44px);
+    min-height: 42px;
+    max-height: clamp(62px, 18vh, 120px);
+    padding: 8px 6px 8px 12px;
+    overflow-y: auto;
+  }
+  .composer-send {
+    grid-area: 1 / 2;
+    place-self: end;
+    margin: 4px;
+    z-index: 1;
+  }
+  .composer-opts { grid-area: 2 / 1; gap: 4px 10px; }
+  .composer-model { min-width: 0; }
+  .composer-model .select { min-width: 0; width: clamp(96px, 23vw, 210px); padding-block: 3px; }
+  .composer-hint { grid-area: 2 / 2; margin: 0; padding: 0; }
+  .composer-hint kbd { display: none; }
+  .context-meter-panel {
+    inset-inline: auto 0;
+    /* 100cqh 是聊天区高度，100% 是包含草稿和模型提示的输入区高度。 */
+    max-height: min(245px, calc(100cqh - 100% - 6px));
+    overscroll-behavior: contain;
+  }
+  #modelReadError, #modelSaveFeedback { grid-column: 1 / -1; max-height: 20vh; overflow: auto; }
+}
+
 .chat-live-draft {
   margin-block: 20px;
   max-inline-size: 75ch;

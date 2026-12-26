@@ -141,6 +141,11 @@ function emptyCta(action, label, { primary = true } = {}) {
 document.addEventListener('click', event => {
   const contextMeter = $('#chatContextMeter[open]');
   if (contextMeter && !contextMeter.contains(event.target)) contextMeter.open = false;
+  const runs = $('#chatRunPanel[open]');
+  if (runs && !runs.contains(event.target) && event.target.closest('.chat-layout') &&
+      window.matchMedia('(max-height: 720px)').matches) {
+    runs.querySelector('summary').click();
+  }
   const trigger = event.target.closest('[data-empty-action]');
   if (!trigger) return;
   const action = trigger.dataset.emptyAction || '';
@@ -3595,6 +3600,15 @@ function bindGlobal() {
     // 原生 dialog 处理顶层 Escape、焦点圈定和关闭后的焦点归还。
     // 背景快捷键不得在任何模态任务中切页或关闭证据栏。
     if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape' && !e.isComposing) {
+      const runs = $('#chatRunPanel[open]');
+      if (runs?.contains(e.target)) {
+        const summary = runs.querySelector('summary');
+        summary.click();
+        summary.focus();
+        return;
+      }
+    }
     if (e.key === 'Tab' && inspectorOverlayActive()) {
       const controls = $$('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]', $('#inspector'))
         .filter(el => el.getClientRects().length && !el.closest('[inert]'));
