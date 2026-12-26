@@ -86,6 +86,16 @@ def main() -> None:
             if directory == HOME:
                 study = check_business(directory, runner_home=HOME)
                 config_hash = release_tauri.sha256(CONFIG)
+                with backend(directory / 'sidecar/litprism-sidecar.exe', HOME, data=HOME / 'restored') as api:
+                    assert not api('status')['sources']
+                    title = 'Offline installed verification audit'
+                    before = api('status')['stats']['verifications']
+                    assert api('verify', {'title': title})['level'] == 'unchecked'
+                    assert api('status')['stats']['verifications'] == before + 1
+                db = HOME / 'restored/litprism.db'
+                with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as con:
+                    assert con.execute('SELECT level FROM verify_log WHERE query=?', (title,)).fetchall() == [('unchecked',)]
+                print('Exclusive desktop verification audit persisted after shutdown', flush=True)
             else:
                 with backend(directory / 'sidecar/litprism-sidecar.exe', HOME, data=HOME / 'restored') as api:
                     verify_study(api, study)

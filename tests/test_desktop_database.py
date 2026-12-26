@@ -1,4 +1,5 @@
 """Desktop SQLite ownership must also exclude unchanged v1.0.0 clients."""
+import json
 import sqlite3
 import sys
 from contextlib import closing
@@ -7,6 +8,8 @@ import pytest
 
 from litprism import config, sidecar
 from litprism.db import KnowledgeBase
+from litprism.verify import PaperVerifier
+from litprism.whitelist import Whitelist
 
 
 @pytest.fixture
@@ -62,3 +65,19 @@ def test_corrupt_database_not_reported_as_busy(cfg):
     with pytest.raises(sqlite3.DatabaseError, match="not a database"):
         KnowledgeBase(cfg, desktop_exclusive=True)
     cfg.db_path.rename(cfg.db_path.with_suffix(".bad"))
+
+
+def test_verification_audit_survives_exclusive_desktop_restart(cfg):
+    title = "Offline verification audit"
+    with closing(KnowledgeBase(cfg, desktop_exclusive=True)) as owner:
+        whitelist = Whitelist(owner)
+        verifier = PaperVerifier(cfg, whitelist)
+        verifier._sources.clear()
+        assert verifier.verify(title=title, log=True).level == "unchecked"
+        whitelist.add(title=title, reason="Fixture checked", level_at_confirm="unchecked")
+        assert verifier.verify(title=title, log=True).level == "manual_confirmed"
+        verifier.verify(title=title, log=False)
+    with closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute("SELECT level, result FROM verify_log WHERE query=? ORDER BY rowid", (title,)).fetchall()
+        assert [level for level, _ in rows] == ["unchecked", "manual_confirmed"]
+        assert json.loads(rows[1][1])["original_level"] == "unchecked"

@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -629,11 +631,17 @@ class PaperVerifier:
     def _write_log(self, query: str, res: VerificationResult) -> None:
         """写核验审计日志。**失败不阻断** —— 日志写不进去不该让核验失败。"""
         try:
+            # The desktop owns an exclusive connection. A second connection
+            # would wait for its own lock and silently lose the audit event.
+            if self.whitelist is not None:
+                self.whitelist.kb.log_verification(query, res.to_dict())
+                return
             from .db import KnowledgeBase
 
-            KnowledgeBase(self.cfg).log_verification(query, res.to_dict())
-        except Exception:  # noqa: BLE001
-            pass
+            with closing(KnowledgeBase(self.cfg)) as kb:
+                kb.log_verification(query, res.to_dict())
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).warning("核验日志写入失败 (%s)", type(exc).__name__)
 
     def verify_record(self, rec: SourceRecord, log: bool = False) -> VerificationResult:
         return self.verify(
