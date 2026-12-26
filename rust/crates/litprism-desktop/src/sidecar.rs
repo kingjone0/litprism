@@ -22,6 +22,7 @@ use std::{
 };
 
 const HANDSHAKE_PREFIX: &str = "LITPRISM_READY ";
+const DATABASE_BUSY: &str = "论文库正在使用中。请先退出旧版 Electron、其他文献棱镜窗口或占用该库的工具，再重新启动。";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[cfg(windows)]
@@ -248,7 +249,7 @@ impl SidecarManager {
             for line in reader.lines().map_while(Result::ok) {
                 if !sent {
                     if line == "LITPRISM_DATABASE_BUSY" {
-                        let _ = tx.send(Err("论文库正在使用中。请先退出旧版 Electron、其他文献棱镜窗口或占用该库的工具，再重新启动。".to_string()));
+                        let _ = tx.send(Err(DATABASE_BUSY.to_owned()));
                         return;
                     }
                     if let Some(payload) = line.strip_prefix(HANDSHAKE_PREFIX) {
@@ -290,11 +291,7 @@ impl SidecarManager {
                     .ok()
                     .map(|b| b.join("\n"))
                     .unwrap_or_default();
-                if tail.is_empty() || tail.trim() == msg {
-                    Err(msg)
-                } else {
-                    Err(format!("{msg}\n\n最近错误日志：\n{tail}"))
-                }
+                Err(startup_message(msg, &tail))
             }
         }
     }
@@ -397,9 +394,25 @@ pub fn locate_sidecar(resource_dir: Option<&Path>, roots: &Roots) -> Result<Path
     ))
 }
 
+fn startup_message(message: String, tail: &str) -> String {
+    // The busy marker already identifies the cause. Frozen Python can echo
+    // the same text as Unicode escapes on stderr; keep it in the log only.
+    if message == DATABASE_BUSY || tail.trim().is_empty() || tail.trim() == message {
+        message
+    } else {
+        format!("{message}\n\n最近错误日志：\n{tail}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_marker_supersedes_escaped_stderr_only_for_database_contention() {
+        assert_eq!(startup_message(DATABASE_BUSY.into(), r"\u8bba\u6587"), DATABASE_BUSY);
+        assert!(startup_message("启动失败".into(), "detail").contains("detail"));
+    }
 
     #[test]
     fn handshake_errors_omit_credentials() {

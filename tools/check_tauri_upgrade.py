@@ -87,6 +87,8 @@ def capture_window(output: Path, busy: bool) -> None:
                 else:
                     raise TimeoutError("Expected window state not reached")
                 assert ("sidecar handshake ok" in text) == (not busy)
+                if busy:
+                    assert "最近错误日志" not in text and text.count("论文库正在使用中") == 1
                 time.sleep(3)
                 subprocess.run([
                     "pwsh", "-NoProfile", "-File", str(Path(__file__).with_name("check_tauri_window.ps1")),
