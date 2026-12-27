@@ -9,7 +9,9 @@
 
 本次 Tauri 候选包为 `LitPrism_1.1.0_x64-setup.exe`。保留原安装包和升级前的 ZIP，直到确认新版本与备份都可用。**Electron 1.0.0 无法恢复 v18 备份。**
 
-请使用通过[安装、迁移和覆盖回退验收](https://github.com/kingjone0/litprism/actions/runs/51908701940)的 `74b2317` 候选包，共 34,211,119 字节。早期同名包 `099529b` 存在核验审计记录未落盘的问题，已在新版修复。新版不会补写旧包遗漏的记录。在安装包所在目录运行 `Get-FileHash -Algorithm SHA256 .\LitPrism_1.1.0_x64-setup.exe`，本次校验值为 `878928267df6196ceea554e5c8c7c8716fbffc030e215615aa579f9f58e505c0`。
+请使用通过[安装、迁移和覆盖回退验收](https://github.com/kingjone0/litprism/actions/runs/51965186711)的 `a650b6b` 候选包，共 34,200,449 字节。本次改进了低高度窗口的对话布局，沿用 `74b2317` 的核验日志修复，不会补写早期同名包 `099529b` 漏记的历史事件。在安装包所在目录运行 `Get-FileHash -Algorithm SHA256 .\LitPrism_1.1.0_x64-setup.exe`，本次校验值为 `06cab9d088c18f360026cd15d2affdf4532629dafb2a63f0c2eae941da1a8452`。
+
+如果已使用其他同名 1.1.0 候选包，请先备份并核对安装文件的哈希。覆盖升级专项验证了从 1.0.0 到 1.1.0 的路径，未单独验证同版本号之间的覆盖安装。
 
 ## 升级前
 
