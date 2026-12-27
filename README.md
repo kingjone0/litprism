@@ -105,13 +105,13 @@
 
 ### 1. 下载
 
-打开 [Releases](https://github.com/kingjone0/litprism/releases) 页面，下载最新的 `LitPrism-Setup-*.exe`（约 247 MB）。
+在 [v1.1.0 发布页](https://github.com/kingjone0/litprism/releases/tag/v1.1.0) 下载 `LitPrism_1.1.0_x64-setup.exe`（约 33 MB）和 `SHA256SUMS.txt`。旧版用户请先[备份并确认回退方式](docs/Tauri-1.1.0升级与回退.md)。
 
 ### 2. 安装
 
 双击安装包，按提示选择安装目录并完成安装。安装过程会创建开始菜单快捷方式，也可以在安装结束时勾选桌面图标。
 
-> 首次运行若出现 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。安装包未做商业代码签名。
+> 此包未做代码签名。在下载目录用 PowerShell 运行 `Get-FileHash -Algorithm SHA256 .\LitPrism_1.1.0_x64-setup.exe`，与发布页的校验值核对。来源不明或校验值不一致时请勿运行。
 
 ### 3. 首次启动
 
@@ -125,7 +125,7 @@
 
 - Windows 默认研究库位于 `%LOCALAPPDATA%\LitPrism\data`。切换过目录的用户请以 **设置 → 备份与恢复** 显示的当前数据目录为准。
 - 升级前请下载包含托管原文的备份。卸载时保留用户数据，避免手动清理安装目录中的配置和研究库。
-- 使用 Tauri 1.1.0 候选包前，请阅读[升级和回退说明](docs/Tauri-1.1.0升级与回退.md)。Electron 1.0.0 和 Tauri 1.0.0 使用不同的备份版本。
+- Electron 1.0.0 与 Tauri 1.0.0 使用不同的备份版本。Electron 1.0.0 不能恢复 v18 备份。
 
 ---
 
@@ -165,7 +165,7 @@
 
 **设置 → 备份与恢复** 支持先预检再恢复：可备份到新目录、校验通过后切换，原目录保留。
 迁移到新电脑时，把备份 ZIP 归档拷过去再恢复即可；API Key 不随备份迁移（密钥库绑定本机），恢复后需重新配置，不会静默退回离线模型。
-注意：已发布的 v0.1.1 安装包不含其后新增的阅读标注（v16）、附件归档（v17）等能力，从源码运行或等下一个安装包。
+桌面程序打开期间独占当前研究库。CLI、MCP 或数据库工具需要连接同一库时，请先退出桌面程序。
 
 ### 命令行（可选）
 
@@ -193,7 +193,7 @@ python run.py serve          # 本地 Web 界面
 npm install; npm start       # Electron 桌面外壳
 ```
 
-打包安装包：`python packaging/release.py`（sidecar → 冒烟 → 安装包 → 一致性校验）。
+Windows Tauri 版本使用 `python packaging/release_tauri.py` 构建，环境见[打包约定](AGENT.md#打包)。旧版 Electron 的打包入口为 `python packaging/release.py`。
 
 </details>
 
@@ -211,7 +211,7 @@ MIT
 
 ### 实现与验证
 
-- 桌面外壳为 Electron + 本地 Python sidecar，数据保存在本机；题录核验走 Crossref / OpenAlex / arXiv，全文只取开放副本，不绕过付费墙、不使用账户凭据。
+- Windows 1.1.0 使用 Tauri 2 外壳和本地 Python 后台，数据保存在本机；题录核验走 Crossref / OpenAlex / arXiv，全文只取开放副本，不绕过付费墙、不使用账户凭据。
 - 核验区分 `not_found`（确实查不到）与 `unchecked`（没查成），避免把真论文误判为编造；每条结论必须绑定原文块与页码。
 - 非 arXiv 全文来源按 Unpaywall → OpenAlex → Semantic Scholar → Europe PMC 顺序查询，只认直链 PDF；找到的来源、许可与获取时间写入候选记录。
 - v1.0.0 验证：1692 条测试通过（2 跳过）、N10 体验套件 56/56、桌面端 31/31、云端安装生命周期 10 步全通过（v0.1.2 → v1.0.0 跨版本升级）。

@@ -7,9 +7,9 @@
 | Tauri 1.0.0 | `litprism-desktop.exe` | schema v18 | 退出旧版，在原安装位置覆盖安装 |
 | Electron 1.0.0 | `LitPrism.exe` | schema v17 | 退出旧版，安装 Tauri，首次打开时升级数据库到 v18 |
 
-本次 Tauri 候选包为 `LitPrism_1.1.0_x64-setup.exe`。保留原安装包和升级前的 ZIP，直到确认新版本与备份都可用。**Electron 1.0.0 无法恢复 v18 备份。**
+本次 Tauri 安装包为 `LitPrism_1.1.0_x64-setup.exe`。保留原安装包和升级前的 ZIP，直到确认新版本与备份都可用。**Electron 1.0.0 无法恢复 v18 备份。**
 
-请使用通过[安装、迁移和覆盖回退验收](https://github.com/kingjone0/litprism/actions/runs/51965186711)的 `a650b6b` 候选包，共 34,200,449 字节。本次改进了低高度窗口的对话布局，沿用 `74b2317` 的核验日志修复，不会补写早期同名包 `099529b` 漏记的历史事件。在安装包所在目录运行 `Get-FileHash -Algorithm SHA256 .\LitPrism_1.1.0_x64-setup.exe`，本次校验值为 `06cab9d088c18f360026cd15d2affdf4532629dafb2a63f0c2eae941da1a8452`。
+请从 [v1.1.0 发布页](https://github.com/kingjone0/litprism/releases/tag/v1.1.0) 取得安装包与 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash -Algorithm SHA256 .\LitPrism_1.1.0_x64-setup.exe`，核对发布页校验值。此包未签名，校验值不一致时请勿运行。此版本保留了 `74b2317` 的核验日志修复，不会补写早期同名包 `099529b` 漏记的历史事件。
 
 如果已使用其他同名 1.1.0 候选包，请先备份并核对安装文件的哈希。覆盖升级专项验证了从 1.0.0 到 1.1.0 的路径，未单独验证同版本号之间的覆盖安装。
 
@@ -22,7 +22,7 @@
 
 ## 安装与核对
 
-1. 用原来的 Windows 用户运行候选包。已有 Tauri 时选择原安装目录，无需先卸载。只有 Electron 时保留旧程序，使用 Tauri 默认安装目录。不要把 Tauri 指向 Electron 的程序目录。
+1. 用原来的 Windows 用户运行安装包。已有 Tauri 1.0.0 时选择原安装目录，无需先卸载。只有 Electron 时保留旧程序，使用 Tauri 默认安装目录。不要把 Tauri 指向 Electron 的程序目录。
 2. 通过「LitPrism」快捷方式启动，在侧栏及「设置 → 关于」确认 **v1.1.0** 和 **schema v18**。确认「备份与恢复」里的当前数据目录与记录一致。若看到空库，先退出并核对 Windows 用户、快捷方式和数据目录，避免重复导入。
 3. 打开一份旧 PDF，抽查标注、已审核的知识、历史问答和对比报告。新建一条测试会话，退出再打开确认它仍存在。检查模型配置，新目录恢复后需要重新填写密钥并选模。
 4. 确认无误后再考虑卸载旧 Electron。默认情况下 Electron 安装在 `%LOCALAPPDATA%\Programs\LitPrism`，Tauri 安装在 `%LOCALAPPDATA%\LitPrism`，后者也可能包含配置和数据。**不要删除整个 LitPrism 目录。**

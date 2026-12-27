@@ -32,6 +32,7 @@ from check_rust_phase1_parity import ROOT, check_desktop_shell
 sys.path.insert(0, str(ROOT / "packaging"))
 import release_tauri
 
+ELECTRON_SETUP_SHA256 = "13668216d38768528c5a0bf4a7f09fd9403a95c8fa7a44866f1aeb3157173c7f"
 TAURI_UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitPrism"
 LOCALAPPDATA = Path(os.environ["LOCALAPPDATA"])
 ELECTRON_DIR = LOCALAPPDATA / "Programs/LitPrism"
@@ -128,7 +129,9 @@ def main() -> None:
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     setup = args.installer or Path(manifest["installer"]["path"])
     assert sha256(setup) == manifest["installer"]["sha256"]
-    assert args.electron_setup.is_file() and args.electron_setup.stat().st_size > 100 * 1024 * 1024
+    electron_digest = sha256(args.electron_setup)
+    assert electron_digest == ELECTRON_SETUP_SHA256, f"Unexpected v1.0.0 installer: {electron_digest}"
+    print(f"Verified Electron v1.0.0 installer SHA-256 {electron_digest}", flush=True)
 
     print(f"== 1/5 Silent install Electron v1.0.0 ({args.electron_setup.name}) ==", flush=True)
     subprocess.run([str(args.electron_setup), "/S"], check=True, timeout=180)
