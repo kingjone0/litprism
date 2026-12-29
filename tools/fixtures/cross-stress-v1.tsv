@@ -1,0 +1,37 @@
+field	id	label	left	right
+methodology	depth	conflict	枫叶模型 V2 的编码器共有 12 层。	枫叶模型 V2 的编码器层数为 16。
+methodology	variant	compatible	Quartz-Base 的编码器共有 12 层。	Quartz-Large 的编码器共有 16 层。
+methodology	frozen	conflict	松石模型微调时冻结所有编码层。	松石模型微调时更新最顶层编码层的权重。
+methodology	phase	compatible	白鹭模型在预训练期间更新词嵌入。	白鹭模型微调期间冻结词嵌入。
+methodology	missing-variant	uncertain	Oriole 的隐层宽度为 512，未注明版本。	Oriole-XL 的隐层宽度为 1024。
+methodology	visibility	conflict	在训练阶段，青松解码器第一层的自注意力对所有未来位置都使用掩码。	训练时，青松解码器第一层自注意力允许位置 2 访问位置 3。
+methodology	denominator	compatible	溪流模型在全部词元中选择 15% 作为预测目标。	溪流模型将选出的预测目标中 80% 替换为掩码符号。
+methodology	only	conflict	The final Amber classifier uses only text features at inference.	最终 Amber 分类器在推理时还使用图像特征。
+methodology	missing-stage	uncertain	Lime 会更新全部注意力层参数，材料未说明训练阶段。	Lime 在适配阶段冻结全部注意力层参数。
+methodology	approx	compatible	River 模型参数量约为 1 亿。	River 模型共有 100,120,000 个参数。
+methodology	same-rate	conflict	Cedar 训练时每一步固定使用 0.1 的 dropout 概率。	Cedar 的第 500 个训练步将 dropout 概率设置为 20%。
+methodology	scale	compatible	在 Iris 的默认配置中，样本丢弃概率为 0.25。	Iris 默认随机丢弃样本的概率是 25%。
+experiment_design	split	compatible	Aster 在开发集上评估了 800 个样本。	Aster 在测试集上评估了 900 个样本。
+experiment_design	seed-count	conflict	桦树模型的主实验恰好使用三个不同的随机种子。	桦树模型主实验使用五个互不相同的种子。
+experiment_design	missing-split	uncertain	Rain 模型在 Atlas 语料上评测了 320 个样本，未说明划分。	Rain 模型在 Atlas 测试集上评测了 410 个样本。
+experiment_design	single-run	conflict	所有海棠消融实验都只运行一次。	海棠的去噪模块消融独立运行了三次。
+experiment_design	budget	compatible	Comet 全局批大小为 128。	Comet 使用 4 张卡，每张卡的批大小为 32。
+experiment_design	exclusion	conflict	风铃论文的全部评测都排除了训练样本。	风铃论文附录报告的一次评测包含了十个训练样本。
+experiment_design	machine	compatible	北斗基线在单卡上训练了 12 小时。	北斗改进版在四卡上训练了 5 小时。
+experiment_design	precision	conflict	The sole Coral baseline run used FP32 for every training step.	Coral 唯一一次基线运行中有一半训练步使用 FP16 而非 FP32。
+experiment_design	missing-treatment	uncertain	Axis 实验采用了翻译增强，未标注实验组。	Axis 对照组没有使用翻译增强。
+experiment_design	source	compatible	藤蔓模型预训练只使用英文文本。	藤蔓模型在中文数据上进行了微调。
+experiment_design	schedule	conflict	Lotus 第一次主实验从头到尾都不改变学习率。	Lotus 第一次主实验在第十轮结束后将学习率减半。
+experiment_design	restarts	compatible	林雀的主结果表按 5 次随机重启取平均。	林雀的消融表没有报告随机重启次数。
+key_conclusions	same-metric	conflict	银杏模型在 North 测试集第 1 次运行的准确率为 87.3%。	银杏模型在 North 测试集第 1 次运行的准确率为 84.1%。
+key_conclusions	different-metric	compatible	雾岭在 Port 测试集的准确率为 87.3%。	雾岭在 Port 测试集的宏平均 F1 为 84.1%。
+key_conclusions	version	compatible	Cobalt Base 在 East 测试集的 BLEU 为 36.5。	Cobalt Big 在 East 测试集的 BLEU 为 39.2。
+key_conclusions	universal	conflict	在所报告的所有数据集上，Aurora 的准确率都严格高于基线。	报告的 Coast 数据集上 Aurora 的准确率比基线低 0.1 个百分点。
+key_conclusions	interval	conflict	唯一一次 Drift 实验中，所有样本的推理耗时均不超过 10 毫秒。	同一次 Drift 实验中有一个样本的推理耗时为 14 毫秒。
+key_conclusions	qualifier	uncertain	Elm 在 Wave 上的 F1 为 80.2，未指明单模型还是集成。	Elm 的集成版本在 Wave 上的 F1 为 81.0。
+key_conclusions	rounding	compatible	玉石实验的测试分数保留一位小数为 91.2。	玉石实验测试分数的未舍入值为 91.24。
+key_conclusions	rank	conflict	在 Peak 表 3 的验证集 F1 排名中，Atlas 严格高于 Vega。	在 Peak 表 3 的验证集 F1 排名中，Vega 位于 Atlas 之前。
+key_conclusions	similar	compatible	Zephyr 的推理精度与参考实现相当。	Zephyr 的推理精度比参考实现低 0.2 个百分点。
+key_conclusions	missing-stat	uncertain	Slate 在 Echo 测试集的得分为 65，未说明汇总方式。	Slate 在 Echo 测试集的五次运行平均得分为 63。
+key_conclusions	sign	conflict	在 Sun 数据集唯一一次消融中，移除适配层使准确率上升 2 个百分点。	在 Sun 数据集唯一一次消融中，去掉适配层后准确率下降了 2 个百分点。
+key_conclusions	time-unit	compatible	Mint 唯一一次推理的总时长是 0.5 秒。	Mint 唯一一次推理的总时长为 500 毫秒。
