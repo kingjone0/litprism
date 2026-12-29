@@ -435,6 +435,9 @@ class CompareAgent:
         instruction += '\n每个 D# 单元格只描述该论文。描述缺项时明确说「D# 的已提供材料未说明」，不要用不指明论文的「本批未提及」。'
         if aspects:
             instruction += '\n关注维度：' + '、'.join(aspects)
+        instruction += ('\n每个 values.D# 只能引用标为该 D# 的原文片段。没有可引用的对应信息时单元格只填“未提及”。'
+                        '是否可比、能否排名等跨论文判断只写在 summary 或 divergence，附双方引用。'
+                        '请勿把可比性判断设为单独一行或在一个单元格中并列不同论文的结果。')
         batches, excerpts, coverage = reading_batches(self.kb, self.cfg, papers, system, instruction)
         from .usage import UsageTracker, tracked_json
         tracker = UsageTracker()

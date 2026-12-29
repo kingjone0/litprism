@@ -715,3 +715,20 @@ def test_packed_cross_review_keeps_whole_fields_and_isolates_conclusions():
         reconcile(claims, capacity_cfg(), bad, pack_fields=True)
     _, separate = reconcile(claims, Config(), Reviewer(), pack_fields=True)
     assert separate['calls'] == 3
+
+
+def test_source_score_review_without_generated_facts():
+    def claim(cid, number, variant='', task='audio transcription', pid='study', chunk=None):
+        excerpt = f'On the {task} benchmark, our {variant}model achieves a WER score of {number}.'
+        return dict(units()[0], id=cid, text=f'报告 WER {number}。', status='machine_supported',
+                    quotes=[dict(paper_id=pid, chunk_id=chunk or cid, quote=excerpt)], facts=[])
+
+    a, b = claim('a', '8.2'), claim('b', '8.5', 'large ')
+    diff, coverage = reconcile([a, b], capacity_cfg(), Reviewer(), pack_fields=True)
+    assert coverage['complete'] and len(diff) == 1 and diff[0]['method'] == 'source_score'
+    assert a['status'] == b['status'] == 'needs_review'
+    for second in [claim('b', '8.20'), claim('b', '8.5', pid='other'),
+                   claim('b', '8.5', task='spoken digits'), claim('b', '8.5', chunk='a'),
+                   claim('b', '8.5', 'small '), dict(claim('b', '8.5'), text='报告 WER 18.5。')]:
+        first = claim('a', '8.2', 'large ')
+        assert not reconcile([first, second], capacity_cfg(), Reviewer(), pack_fields=True)[0]

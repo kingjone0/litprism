@@ -12,6 +12,11 @@ on:
     paths:
       - .github/workflows/tauri-install.yml
       - src/litprism/db.py
+      - src/litprism/analysis_runs.py
+      - src/litprism/agents.py
+      - src/litprism/semantics.py
+      - src/litprism/web/analysis_run_routes.py
+      - src/litprism/web/static/workflows.js
       - src/litprism/verify.py
       - src/litprism/sidecar.py
       - src/litprism/web/server.py

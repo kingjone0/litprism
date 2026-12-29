@@ -551,6 +551,41 @@ def _value(value):
         return norm(value)
 
 
+_TASK_SCORE = re.compile(
+    r'\b(?:On|For) (?:the )?([A-Za-z0-9][\w /-]{3,100} (?:task|dataset|benchmark|test set)), '
+    r'our (?:(\w+) )?model [^.;!?]{0,130}?\b([A-Z][A-Z0-9-]{1,15}) score of '
+    r'(\d+(?:\.\d+)?)(%?)(?![\w%]|\.\d)')
+
+
+def _quoted_scores(units):
+    """Compare explicit source scores even when the reviewer omitted structured facts.
+
+    Require the task phrase in the source and the metric and score in the claim.
+    Unknown model variants warrant review, never an automatic correction.
+    """
+    groups = defaultdict(list)
+    for unit in units:
+        if unit.get('status') != 'machine_supported':
+            continue
+        claim = norm(unit['text'])
+        for quote in unit.get('quotes', []):
+            if not quote.get('paper_id') or not quote.get('chunk_id'):
+                continue
+            for task, variant, metric, value, suffix in _TASK_SCORE.findall(norm(quote['quote'])):
+                if not re.search(rf'(?<![A-Za-z0-9]){re.escape(metric)}(?![A-Za-z0-9])', claim):
+                    continue
+                if not re.search(rf'(?<![\d.]){re.escape(value)}(?!\d|\.\d)', claim):
+                    continue
+                key = (quote['paper_id'], unit['field'], task, metric, suffix)
+                groups[key].append((unit['id'], quote['chunk_id'], variant, _value(value)))
+    for (_, _, task, metric, _), rows in groups.items():
+        for i, (cid, chunk, variant, value) in enumerate(rows):
+            for other, source, label, score in rows[:i]:
+                if (cid != other and chunk != source and value != score
+                        and (not variant or not label or variant == label)):
+                    yield [cid, other], f'原文在 {task} 上报告了不同的 {metric} 分数。请核对模型版本及实验条件。'
+
+
 def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
     """Keep deterministic value differences and bounded all-pairs machine checks.
 
@@ -574,6 +609,9 @@ def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
     for facts in groups.values():
         if len({_value(f['value'])+'|'+norm(f['unit']) for f in facts}) > 1:
             add([f['claim_id'] for f in facts], '同一原词对象/指标/条件出现不同数值或单位；缺失条件不等于条件一致，请核对来源。', 'value_index')
+    if pack_fields:
+        for ids, reason in _quoted_scores(units):
+            add(ids, reason, 'source_score')
     # Tiles consume at most half the window so every tile pair fits. No truncation.
     def message(items):
         claims = [{'id': u['id'], 'batch': u['batch'], 'text': u['text'],
