@@ -698,3 +698,20 @@ def test_four_or_more_differences_are_not_treated_as_incomplete():
     assert len(differences) == 4
     assert coverage['complete'] is True          # 报满不等于没报完
     assert all(u['status'] == 'needs_review' for u in units)
+
+
+def test_packed_cross_review_keeps_whole_fields_and_isolates_conclusions():
+    claims = [dict(units()[0], id=f'{field}-{n}', field=field)
+              for field in ('limitations', 'methodology', 'key_conclusions') for n in range(3)]
+    model = Reviewer()
+    _, coverage = reconcile(claims, capacity_cfg(), model, pack_fields=True)
+    assert coverage['complete'] and coverage['calls'] == 2
+    assert coverage['fields_done'] == ['key_conclusions', 'limitations', 'methodology']
+    assert [len(p['claims']) for _, p in model.calls] == [6, 3]
+    assert {c['id'] for _, p in model.calls for c in p['claims']} == {u['id'] for u in claims}
+    assert {c['field'] for c in model.calls[0][1]['claims']} == {'limitations', 'methodology'}
+    bad = Reviewer(differences=[{'claim_ids': ['limitations-0', 'methodology-1'], 'reason': 'mixed'}])
+    with pytest.raises(ValueError, match='混用'):
+        reconcile(claims, capacity_cfg(), bad, pack_fields=True)
+    _, separate = reconcile(claims, Config(), Reviewer(), pack_fields=True)
+    assert separate['calls'] == 3

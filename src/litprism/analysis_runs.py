@@ -21,7 +21,7 @@ from .usage import UsageTracker
 
 # 阶段调用预算已取消：保留字段只为兼容旧记录与用量展示，0 表示不限制。
 DEFAULT_BUDGETS = {'extract': 0, 'concepts': 0, 'semantic_review': 0, 'semantic_cross_review': 0}
-PIPELINE_VERSION = 'analysis-journal-v7-performance-qualifiers'
+PIPELINE_VERSION = 'analysis-journal-v8-grouped-cross-review'
 
 
 class RunStopped(RuntimeError):
@@ -323,6 +323,8 @@ class JournalClient:
                 self.last_call_not_sent = True
                 raise RetryRequired()
         # 预算不再是闸门：只统计用量，不因阶段次数停止（模型窗口已知后由内容决定能跑多少）。
+        if isinstance(self.store, AnalysisRuns):
+            checkpoint(reading={'stage': task, 'step': self.step, 'attempt': attempt})
         timestamp = now()
         with self.store.kb.tx() as con:
             con.execute(f'INSERT INTO {self.store.calls_table} (run_id,step,attempt,task,request_hash,status,response,usage,error_type,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',

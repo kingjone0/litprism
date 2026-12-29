@@ -1020,6 +1020,7 @@ async function loadPaperDetail(versionId = null) {
             : null,
         ])}
         ${a._model ? `<p class="analysis-meta">生成模型：${esc(a._model)}</p>` : ''}
+        ${versionId ? '' : '<section id="liveReading" hidden></section>'}
         <div id="analysisRuns" aria-live="polite"></div>
         ${materialNote(a._coverage)}
         ${coverageNote(a._coverage)}

@@ -5,6 +5,7 @@ import asyncio
 import contextvars
 import io
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated
@@ -18,12 +19,14 @@ class TaskCancelled(RuntimeError):
     pass
 
 
-def checkpoint(message: str = ''):
+def checkpoint(message: str = '', *, fallback=False, reading=None):
     task = _current.get()
     if task:
         if task['cancel'].is_set():
             raise TaskCancelled('任务已取消；已完成的导入不会撤销。')
-        if message:
+        if reading is not None:
+            task['reading'] = {**task.get('reading', {}), **reading}
+        if message and not (fallback and task.get('reading')):
             task['progress'] = message
 
 
@@ -48,6 +51,7 @@ class TaskManager:
             try:
                 checkpoint()
                 task['status'] = 'running'
+                task['started_at'] = time.time()
                 task['progress'] = '开始处理'
                 result = fn()
                 if asyncio.iscoroutine(result):

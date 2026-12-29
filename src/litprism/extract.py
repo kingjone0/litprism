@@ -176,7 +176,6 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
     results, all_issues, all_concepts, concept_errors, semantic_inputs, batch_notes = [], [], [], [], [], []
     gate_log: list[dict] = []
     uncovered: list[str] = []   # 完全没有产出
-    flagged: list[str] = []     # 有产出但没过闸门（内容可能在别处仍被引用）   # 完全没有产出
     flagged: list[str] = []     # 有产出但没过闸门（内容可能在别处仍被引用）
     unit_claims: list[tuple[str, list[str]]] = []
     from .usage import UsageTracker
@@ -185,12 +184,16 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
     from .tasks import checkpoint
     brief_entries: list[dict] = []
     structure_failures: list[dict] = []
-    structure_failures: list[dict] = []
     repair_attempts: list[dict] = []
     full_terms_attempted = False
+    candidates = []
+    candidate_keys = ('id', 'field', 'text', 'batch', 'candidate_tags', 'adjacent_tags', 'performance_scope_warning')
+    from .candidate_snapshots import save as save_candidates
+    from .semantics import make_units
     for index, (directive, excerpts) in enumerate(units, 1):
         unit_label = directive.id if directive is not None else f'b{index}'
-        checkpoint(f'解读原文第 {index}/{len(units)} 段')
+        checkpoint(f'提取原文 · 第 {index}/{len(units)} 批', reading={
+            'stage': 'extract', 'batch': index, 'total': len(units), 'run_id': getattr(llm, 'rid', None)})
         # 原文在前、指令在后：同一篇论文的多次调用共享这段前缀，才能命中缓存。
         ctx = shared_ctx if shared_ctx is not None else excerpt_context(excerpts)
         # 整篇模式下引用可以落在任何章节（结论引用方法细节是正常的），
@@ -230,17 +233,14 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
             batch_notes.append({'batch': index, 'text': data['field_notes'], 'status': 'unreviewed_model_note'})
         # G06: 逐指令即时持久化候选快照（中间态，incomplete=True）
         # 即使提取在后续批次中断，已完成批次的候选也可在界面立即查看并直接人工审核。
-        from .semantics import make_units
-        step_units = []
-        for b_idx, (b_fields, b_sources) in enumerate(semantic_inputs, 1):
-            step_units.extend(make_units(b_fields, b_sources, b_idx))
-        candidate_keys = ('id', 'field', 'text', 'batch', 'candidate_tags', 'adjacent_tags', 'performance_scope_warning')
-        step_candidates = [{k: u[k] for k in candidate_keys if k in u} for u in step_units]
-        from .candidate_snapshots import save as save_candidates
+        candidates.extend(make_units(*semantic_inputs[-1], len(semantic_inputs)))
+        step_candidates = [{k: u[k] for k in candidate_keys if k in u} for u in candidates]
         step_progress = {'completed': index, 'total': len(units), 'unit': unit_label}
-        save_candidates(kb, paper_id, material_id, step_candidates, all_excerpts,
+        snapshot = save_candidates(kb, paper_id, material_id, step_candidates, all_excerpts,
                         model=getattr(llm, 'name', 'unknown'), run_id=getattr(llm, 'rid', None),
                         parent_hash=parent_hash, incomplete=True, progress=step_progress)
+        checkpoint(reading={'snapshot': snapshot, 'candidate_count': len(candidates),
+                            'extracted': len(results), 'uncovered': len(uncovered)})
         if with_concepts and (shared_ctx is None or not full_terms_attempted):
             # Whole-paper directives share the exact terms prompt. Once attempted,
             # don't send it again at a different extraction step, even on failure.
@@ -250,6 +250,8 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
                 messages = build_messages(concept_system, ctx, concept_instruction)
                 if sum(meter.estimate_message(m) for m in messages) > cfg.context.available_tokens:
                     raise ValueError('术语请求超出原文窗口，未发送。')
+                checkpoint('整理全文术语' if shared_ctx is not None else f'整理第 {index}/{len(units)} 批术语',
+                           reading={'stage': 'concepts'})
                 cdata = tracked_json(llm, messages, task='concepts', tracker=tracker)
                 all_concepts.extend(normalize_concepts(cdata.get('concepts', []), excerpts))
             except Exception as exc:
@@ -273,20 +275,16 @@ def analyze_paper(kb: KnowledgeBase, cfg: Config, llm, paper_id: str, *,
                 evidence.setdefault(field, []).extend(refs)
         merged[field] = '\n\n'.join(parts)
     merged['field_evidence'] = {k: list(dict.fromkeys(v)) for k, v in evidence.items()}
-    from .semantics import make_units, run_review, supported_fields
+    from .semantics import run_review, supported_fields
     # Immutable candidates are saved separately; the published analysis stays
     # unchanged until every final publication/version guard has succeeded.
-    candidates = []
-    for batch, (fields, sources) in enumerate(semantic_inputs, 1):
-        candidates.extend(make_units(fields, sources, batch))
-    candidate_keys = ('id', 'field', 'text', 'batch', 'candidate_tags', 'adjacent_tags', 'performance_scope_warning')
     merged['_candidates'] = [{k: u[k] for k in candidate_keys if k in u} for u in candidates]
-    from .candidate_snapshots import save as save_candidates
     candidate_id = save_candidates(kb, paper_id, material_id, merged['_candidates'], all_excerpts,
                                   model=getattr(llm, 'name', 'unknown'), run_id=getattr(llm, 'rid', None),
                                   parent_hash=parent_hash)
     if candidate_id:
         merged['_candidate_snapshot_id'] = candidate_id
+        checkpoint(reading={'snapshot': candidate_id})
     if semantic_review:
         semantic = run_review(semantic_inputs, all_excerpts, cfg, llm, tracker=tracker)
     else:

@@ -220,7 +220,7 @@ class OpenAICompatClient:
         for attempt in range(1 if single_attempt else (2 if bounded else 3)):
             self.last_request_settings['attempts'] = attempt+1
             try:
-                checkpoint('正在调用模型；最终显示前检查引用')
+                checkpoint('正在调用模型；最终显示前检查引用', fallback=True)
                 resp = requests.post(
                     f"{self.base_url}/chat/completions",
                     headers=headers,
@@ -623,7 +623,7 @@ class AnthropicClient:
         for attempt in range(1 if single_attempt else (2 if bounded else 3)):
             self.last_request_settings['attempts'] = attempt+1
             try:
-                checkpoint('正在调用模型；最终显示前检查引用')
+                checkpoint('正在调用模型；最终显示前检查引用', fallback=True)
                 resp = requests.post(
                     f"{self.base_url}/messages", headers=headers, json=payload,
                     timeout=request_timeout,

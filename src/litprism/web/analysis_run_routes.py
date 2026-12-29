@@ -63,6 +63,23 @@ def register_analysis_runs(app, kb, cfg, task_llm):
     def get_run(rid: str):
         return detail(rid)
 
+    @app.get('/api/analysis-runs/{rid}/preview')
+    def preview(rid: str):
+        """Only the current unpublished branch, never another run's candidates."""
+        from ..candidate_snapshots import pending
+        with kb._tx_lock:
+            try:
+                pid = store.row(rid)['paper_id']
+            except KeyError as exc:
+                raise HTTPException(404, '分析运行不存在。') from exc
+            paper = kb.get_paper(pid)
+            snapshot = pending(kb, pid) if paper and not paper.get('deleted_at') else None
+            payload = (snapshot or {}).get('payload') or {}
+            if payload.get('_analysis_run_id') != rid:
+                return {'snapshot': None, 'candidates': [], 'citations': []}
+            return {'snapshot': snapshot['id'], 'candidates': payload['_candidates'],
+                    'citations': payload['_citations']}
+
     @app.post('/api/paper/{pid}/analysis-runs')
     def start_run(pid: str, req: dict):
         with lock, kb._tx_lock:

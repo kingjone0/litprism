@@ -2812,3 +2812,15 @@ body.is-frameless .titlebar { padding-right: 0; }
 .pdf-sheet img { width:100%; display:block; }
 .pdf-sheet:not(.unmarked) i { position:absolute; pointer-events:none; background:#ffde6199; mix-blend-mode:multiply; }
 a.cite-chip { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
+
+#liveReading { margin:12px 0; padding:14px 16px; border:1px solid var(--accent-line); border-radius:12px; background:var(--panel); }
+#liveReading .reading-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:12px; color:var(--text-2); }
+#liveReading .reading-head strong { font-size:14px; color:var(--accent); }
+#liveReading [data-clock] { font-variant-numeric:tabular-nums; }
+#liveReading button { margin-left:auto; }
+#liveReading [data-trouble]:empty { display:none; }
+#liveReading [data-preview] { margin-top:12px; padding-top:12px; border-top:1px solid var(--border); }
+#liveReading .preview-list { max-height:min(48vh,520px); overflow:auto; margin-top:6px; scrollbar-gutter:stable; }
+#liveReading .preview-list > div { padding:10px 10px 10px 0; }
+#liveReading .preview-list small { font-size:12px; color:var(--muted); }
+#liveReading .preview-list p { margin:4px 0 0; font-size:14px; line-height:1.8; overflow-wrap:anywhere; }

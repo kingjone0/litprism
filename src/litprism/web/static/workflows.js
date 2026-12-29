@@ -211,18 +211,102 @@ function readingMaterialSummary(prepared) {
   return `<p class="reading-material"><strong>本次材料：${esc(prepared.label)}</strong> · ${fmtNum(prepared.chunks)} 个分块</p><p class="source-intro">${esc(note)}</p>`;
 }
 
+// The worker owns the run. Navigating away stops observation, never the job.
+async function followReading(pid, run) {
+  const panel = $('#liveReading');
+  if (!panel) return;
+  panel.hidden = !run;
+  if (!run) { panel.replaceChildren(); return; }
+  const endpoint = '/api/tasks/'+encodeURIComponent(run.task_id);
+  panel.innerHTML = `<div class="reading-head"><strong role="status">等待解读进度…</strong>
+    <span data-clock></span><button type="button" class="btn sm" data-stop>取消后续处理</button></div>
+    <p class="source-intro" data-counts></p><p data-trouble role="alert"></p>
+    <div data-first class="source-intro">首批候选生成后可在这里阅读，离开本页不会中止任务。</div>
+    <div data-preview hidden><div class="reading-head"><strong>先读候选</strong><span>尚未完成复核，请对照原文。下方已发布的解读保持不变。</span></div>
+    <div class="preview-list" tabindex="0" aria-label="尚未复核的候选陈述"></div></div>`;
+  const stop = $('[data-stop]',panel), label = $('[role=status]',panel);
+  const current = () => stop.isConnected && S.activeView === 'paper' && S.activePaper === pid;
+  const trouble = $('[data-trouble]',panel);
+  stop.onclick = async () => {
+    stop.disabled = true;
+    try { await api(endpoint+'/cancel',{method:'POST'}); }
+    catch (e) { trouble.textContent=e.message; stop.disabled=false; }
+  };
+  let snapshot, failures = 0;
+  const list = $('.preview-list',panel);
+  const fields = {research_question:'研究问题',methodology:'方法',experiment_design:'实验设计',
+    key_conclusions:'主要结论',innovations:'创新点',limitations:'局限'};
+  function display(data) {
+    const ids = data.candidates.map(c=>c.id);
+    if (Array.from(list.children).some((row,i)=>row.dataset.claim !== ids[i])) list.replaceChildren();
+    for (const c of data.candidates.slice(list.childElementCount)) {
+      const row = document.createElement('div');
+      row.dataset.claim=c.id;
+      row.innerHTML = `<small>第 ${esc(c.batch)} 批 · ${esc(fields[c.field] || c.field)}</small>
+        <p>${linkCitations(esc(c.text), data.citations)}</p>`;
+      list.append(row);
+    }
+    $('[data-preview]',panel).hidden = !ids.length;
+    $('[data-first]',panel).hidden = !!ids.length;
+    snapshot = data.snapshot;
+  }
+  while (current()) {
+    try {
+      const task = await api(endpoint);
+      if (!current()) return;
+      if (!['queued','running','cancelling'].includes(task.status)) {
+        const result = task.result?.status;
+        toast(task.error || analysisRunStatuses[result] || task.progress, task.status!=='succeeded' || result==='failed');
+        if ($('#inspSources form[data-review-dirty=true]') || $('dialog[open]') || $('[data-ppane=text]:not([hidden])')?.offsetParent) {
+          label.textContent='任务已结束';
+          stop.disabled=false; stop.textContent='查看结果'; stop.onclick=()=>{if(confirmReviewLeave())loadPaperDetail();};
+        } else await loadPaperDetail();
+        return;
+      }
+      const r = task.reading || {};
+      const seconds = Math.max(0, Math.floor(Date.now()/1000-(task.started_at || Date.now()/1000)));
+      $('[data-clock]',panel).textContent = Math.floor(seconds/60)+' 分 '+seconds%60+' 秒';
+      const message = task.status==='cancelling' ? '正在等待当前请求结束，随后取消' : task.progress;
+      if (label.textContent!==message) label.textContent=message;
+      $('[data-counts]',panel).textContent = [
+        r.total && `已提取 ${r.extracted || 0}/${r.total} 批`,
+        r.uncovered && `${r.uncovered} 批未产出`, r.candidate_count && `${r.candidate_count} 条候选`,
+        r.step && `模型请求第 ${r.step} 步`+(r.attempt>1?' · 尝试 '+r.attempt:'')
+      ].filter(Boolean).join('  ·  ');
+      if (r.snapshot && r.snapshot!==snapshot && r.run_id===run.id) {
+        const data=await api('/api/analysis-runs/'+encodeURIComponent(run.id)+'/preview');
+        if (!current()) return;
+        display(data);
+      }
+      if (failures) trouble.textContent='';
+      failures=0;
+    } catch (e) {
+      if (!current()) return;
+      trouble.textContent='暂时无法读取进度，未重发模型请求。'+e.message;
+      if (++failures>=3) {
+        stop.disabled=false; stop.textContent='刷新记录'; stop.onclick=()=>loadAnalysisRuns(pid);
+        return;
+      }
+    }
+    await new Promise(resolve=>setTimeout(resolve,1200));
+  }
+}
+
+
 async function loadAnalysisRuns(pid) {
   const box = $('#analysisRuns');
   if (!box) return;
   try {
     const { items } = await api('/api/paper/'+encodeURIComponent(pid)+'/analysis-runs');
     if (S.activeView !== 'paper' || S.activePaper !== pid || $('#analysisRuns') !== box) return;
+    const active = items.find(run=>run.active);
+    followReading(pid,active);
     const entry = $('#btnReanalyze');
     if (entry) {
       entry.dataset.readingLabel ||= entry.textContent;
       entry.textContent=items.some(run=>run.active) ? '查看解读进度' : entry.dataset.readingLabel;
     }
-    box.innerHTML = `<details class="run-log" ${items.length ? 'open' : ''}><summary>解读运行记录（${items.length}${items.length === 30 ? '，最近' : ''}）</summary>
+    box.innerHTML = `<details class="run-log" ${items.length && !active ? 'open' : ''}><summary>解读运行记录（${items.length}${items.length === 30 ? '，最近' : ''}）</summary>
       <p class="source-intro">暂停时保留原解读。刷新或重新打开应用不会自动恢复调用。</p>
       <button class="btn sm" data-refresh-runs>刷新记录</button>
       ${items.map(run => `<div class="analysis-run" data-run-id="${esc(run.id)}">
@@ -261,8 +345,12 @@ async function analysisRunDialog(pid, run = null) {
   const prepared = await api('/api/paper/'+encodeURIComponent(pid)+'/reading');
   run = run ? await api('/api/analysis-runs/'+encodeURIComponent(run.id)) : prepared.active_run;
   if (!current()) return;
+  if (run?.active && $('#liveReading')) {
+    if ($('#liveReading').hidden) await loadAnalysisRuns(pid);
+    $('#liveReading')?.scrollIntoView({block:'nearest'});
+    return;
+  }
   const title = run ? (run.active ? '查看解读进度' : '检查并恢复解读') : (prepared.has_analysis ? '重新解读' : '解读论文');
-  let receipt;
   const dialog = workflowDialog(title, `${readingMaterialSummary(prepared)}
     ${!prepared.ready ? `<p class="task-error">${esc(prepared.reason)}</p>` : ''}
     ${!run && prepared.has_analysis ? '<p class="source-intro">将新建一次解读。完成发布前保留原分析；新的模型请求会产生用量。</p>' : ''}
@@ -281,7 +369,7 @@ async function analysisRunDialog(pid, run = null) {
       body.material_id = prepared.material_id;
       const endpoint = run ? '/api/analysis-runs/'+encodeURIComponent(run.id)+'/resume' : '/api/paper/'+encodeURIComponent(pid)+'/analysis-runs';
       try {
-        receipt = run?.active ? {run_id:run.id,task_id:run.task_id} : await api(endpoint, { method: 'POST', body });
+        if (!run?.active) await api(endpoint, { method: 'POST', body });
       } catch (error) {
         // A lost start receipt may already have created a paid run. Do not offer blind resubmission.
         $('[type=submit]', dialog).hidden = true;
@@ -291,19 +379,11 @@ async function analysisRunDialog(pid, run = null) {
         $('.task-body',dialog).append(inspect);
         throw new Error(error.message+' 请先查看运行记录，再决定恢复或新建。', { cause: error });
       }
-      try {
-        if (current()) await loadAnalysisRuns(pid);
-        const result = await waitTask(receipt.task_id);
-        toast(analysisRunStatuses[result.status] || result.status, ['failed', 'stale', 'needs_retry'].includes(result.status));
-      } catch (error) {
-        if (current()) {
-          await loadPaperDetail();
-          const stopped = await analysisRunDialog(pid, {id:receipt.run_id});
-          if (stopped) $('.task-error',stopped).textContent=error.message;
-        }
-        return false;
-      } finally {
-        if (current()) await loadPaperDetail();
+      if (current()) {
+        dialog.close();
+        await loadAnalysisRuns(pid);
+        if (current() && $('#liveReading')?.hidden) await loadPaperDetail();
+        else if (current()) $('#liveReading')?.scrollIntoView({block:'nearest'});
       }
     }, run ? (run.active ? '查看进度' : '检查并恢复') : (prepared.has_analysis ? '重新解读' : '开始解读'));
   if (!prepared.ready && !run?.active) $('[type=submit]',dialog).disabled=true;

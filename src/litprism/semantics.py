@@ -430,7 +430,7 @@ def _fulltext_prefix(excerpts, cfg):
     return excerpt_text(excerpts)
 
 
-def review_units(units, excerpts, cfg, llm, *, tracker=None, comparison=False):
+def review_units(units, excerpts, cfg, llm, *, tracker=None, comparison=False, batch_label=''):
     by_tag = {e['tag']: e for e in merge_fragments(excerpts)}
     capacity = _capacity_mode(cfg)
     available = _review_capacity(cfg)
@@ -480,7 +480,7 @@ def review_units(units, excerpts, cfg, llm, *, tracker=None, comparison=False):
                 for unit in pending_group:
                     unit.update(review_error='call_budget', reason='客户端剩余调用数已用尽，未调用项待人工核对。')
             return units
-        checkpoint('逐条核对陈述与原文')
+        checkpoint(f'核对原文 · {batch_label}第 {group_index+1}/{len(groups)} 组 · 本组 {len(group)} 条陈述')
         from .llm import OutputLimitError
         try:
             from .usage import tracked_json
@@ -551,7 +551,7 @@ def _value(value):
         return norm(value)
 
 
-def reconcile(units, cfg, llm, *, tracker=None):
+def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
     """Keep deterministic value differences and bounded all-pairs machine checks.
 
     Every tile pair is considered, including distant first/last batches. If a
@@ -579,7 +579,12 @@ def reconcile(units, cfg, llm, *, tracker=None):
         claims = [{'id': u['id'], 'batch': u['batch'], 'text': u['text'],
                    'facts': [{k: f[k] for k in ('subject', 'metric', 'conditions', 'value', 'unit')}
                              for f in u['facts']]} for u in items]
-        return [{'role': 'system', 'content': CROSS_SYSTEM},
+        system = CROSS_SYSTEM
+        if pack_fields and len({u['field'] for u in items}) > 1:
+            system += '\nCheck each field independently. Compare all claims within each field. Never mix fields in a difference.'
+            for claim, unit in zip(claims, items, strict=True):
+                claim['field'] = unit['field']
+        return [{'role': 'system', 'content': system},
                 {'role': 'user', 'content': json.dumps({'claims': claims}, ensure_ascii=False)}]
     overhead = _cost(cfg, message([]))
     capacity = _capacity_mode(cfg)
@@ -624,14 +629,25 @@ def reconcile(units, cfg, llm, *, tracker=None):
     total_tiles = 0
     planned = 0
     done_fields, pending_fields = [], []
+    # Combine only entire small fields fitting a single tile. Never fragment a
+    # field to fill spare capacity or share a failure with key conclusions.
+    packs = []
     for field, group in ordered:
+        if pack_fields and capacity and packs and field != 'key_conclusions' and len(group) > 1:
+            fields, prev = packs[-1]
+            if ('key_conclusions' not in fields and len(prev) > 1 and len(prev)+len(group) <= 24
+                    and _cost(cfg, message(prev+group))-overhead <= limit):
+                packs[-1] = (fields+[field], prev+group)
+                continue
+        packs.append(([field], group))
+    for pack_index, (fields, group) in enumerate(packs, 1):
+        before = len(skipped)
         tiles = build_tiles(group)
         total_tiles += len(tiles)
         if output_limited or getattr(llm, 'remaining_calls', 1) <= 0:
             skipped.extend(u['id'] for u in group)
-            pending_fields.append(field)
+            pending_fields.extend(fields)
             continue
-        before = len(skipped)
         # 排序优先级：**跨批优先，其次距离近的优先**。
         # 跨批核查要抓的是「分批提取导致的前后不一致」，那类矛盾出现在批与批的接缝上；
         # 同批陈述由一次调用生成，风险低但代价一样，所以排在后面 —— 预算够就都比，
@@ -641,7 +657,7 @@ def reconcile(units, cfg, llm, *, tracker=None):
         pairs = [(i, j) for i in range(len(tiles)) for j in range(i, len(tiles))]
         pairs.sort(key=lambda ij: (same_batch(*ij), ij[1]-ij[0], ij[0]))
         planned += len(pairs)
-        for i, j in pairs:
+        for pair_index, (i, j) in enumerate(pairs, 1):
             first = tiles[i]
             pair = first if i == j else first+tiles[j]
             if len(pair) < 2:
@@ -649,7 +665,8 @@ def reconcile(units, cfg, llm, *, tracker=None):
             if output_limited or getattr(llm, 'remaining_calls', 1) <= 0:
                 skipped.extend(u['id'] for u in pair)
                 continue
-            checkpoint('核对全文陈述间的差异与限定')
+            checkpoint(f'核查全文差异 · 第 {pack_index}/{len(packs)} 组 · {len(pair)} 条陈述'
+                       + (f' · 第 {pair_index}/{len(pairs)} 对' if len(pairs) > 1 else ''))
             if _cost(cfg, message(pair)) > _review_capacity(cfg):
                 skipped.extend(u['id'] for u in pair)
                 continue
@@ -683,11 +700,13 @@ def reconcile(units, cfg, llm, *, tracker=None):
                 ids, reason = item.get('claim_ids'), item.get('reason')
                 if not isinstance(ids, list) or not all(isinstance(v, str) and v in allowed for v in ids) or len(set(ids)) < 2 or not isinstance(reason, str) or not reason.strip():
                     raise ValueError('跨批核查引用了未知陈述，未放行。')
+                if len(fields) > 1 and len({by_id[cid]['field'] for cid in ids}) > 1:
+                    raise ValueError('跨批核查混用了不同字段的陈述，未放行。')
                 add(ids, reason, 'machine_candidate')
-        if len(skipped) == before and field not in pending_fields:
-            done_fields.append(field)
+        if len(skipped) == before:
+            done_fields.extend(fields)
         else:
-            pending_fields.append(field)
+            pending_fields.extend(fields)
     affected = {cid for d in differences for cid in d['claim_ids']} | set(skipped)
     for cid in affected:
         if by_id[cid]['status'] == 'machine_supported':
@@ -695,6 +714,7 @@ def reconcile(units, cfg, llm, *, tracker=None):
             by_id[cid]['reason'] = '存在全文差异候选或跨批核查未覆盖，请人工核对。'
     return differences, {'complete': not skipped, 'skipped_claim_ids': sorted(set(skipped)), 'max_calls': None,
                          'tiles': total_tiles, 'calls': calls, 'method': 'by_field_tile_pairs',
+                         'field_groups': [fields for fields, _ in packs],
                          'fields_done': sorted(set(done_fields)), 'fields_pending': sorted(set(pending_fields)),
                          'pairs_attempted': planned,
                          'partial': bool(total_failures) and not output_limited,
@@ -731,7 +751,8 @@ def _run_review(fields_by_batch, excerpts, cfg, llm, tracker, *, comparison=Fals
                     continue
                 item.update(review_error='output_limit', reason='前批复核耗尽预算，后续复核已停止；待人工核对。')
         else:
-            review_units(items, sources, cfg, llm, tracker=tracker, comparison=comparison)
+            review_units(items, sources, cfg, llm, tracker=tracker, comparison=comparison,
+                         batch_label=f'第 {batch}/{len(fields_by_batch)} 批 · ')
         limited |= any(i.get('review_error') == 'output_limit' for i in items)
         units.extend(items)
     if limited:
@@ -744,7 +765,7 @@ def _run_review(fields_by_batch, excerpts, cfg, llm, tracker, *, comparison=Fals
     else:
         differences, coverage = reconcile([u for u in units if not u.get('performance_scope_warning')
                                           and not (u.get('absence_claim') and not u['candidate_tags'])],
-                                          cfg, llm, tracker=tracker)
+                                          cfg, llm, tracker=tracker, pack_fields=not comparison)
     scope_claims = [u['id'] for u in units if u.get('performance_scope_warning')]
     if scope_claims:
         coverage['scope_warning_claim_ids'] = scope_claims

@@ -199,3 +199,39 @@ def test_analysis_runs_detail_reports_incomplete_candidate_progress_on_interrupt
     assert detail['candidate_snapshot_id'].startswith('ac_')
 
 
+
+
+def test_running_preview_bound_to_run_and_unpublished_parent(pipeline, monkeypatch):
+    from litprism.tasks import TaskManager, checkpoint
+    import threading
+    cfg, kb, pid, llm, _, api = pipeline
+    kb.save_analysis(pid, {'key_conclusions': 'OLD_PUBLISHED'})
+    store = AnalysisRuns(kb)
+    other = store.create(cfg, llm, pid)['id']
+    rid = store.create(cfg, llm, pid)['id']
+    entered, release = threading.Event(), threading.Event()
+    manager = TaskManager()
+    original = llm.chat_json
+
+    def pause(*args, **kwargs):
+        if kwargs.get('task') == 'concepts':
+            checkpoint('generic transport message', fallback=True)
+            entered.set()
+            assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(llm, 'chat_json', pause)
+    tid = manager.submit(lambda: store.execute(rid, cfg, llm))['id']
+    try:
+        assert entered.wait(10)
+        task = manager.get(tid)
+        assert '术语' in task['progress'] and task['reading']['stage'] == 'concepts'
+        data = api.get(f'/api/analysis-runs/{rid}/preview').json()
+        assert data['snapshot'] == task['reading']['snapshot'] and data['candidates']
+        assert data['citations'] and kb.get_analysis(pid)['payload']['key_conclusions'] == 'OLD_PUBLISHED'
+        assert not api.get(f'/api/analysis-runs/{other}/preview').json()['candidates']
+    finally:
+        release.set()
+        manager.pool.shutdown(wait=True)
+    assert manager.get(tid)['status'] == 'succeeded'
+    assert not api.get(f'/api/analysis-runs/{rid}/preview').json()['candidates']
