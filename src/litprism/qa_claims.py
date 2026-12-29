@@ -71,6 +71,31 @@ def locate(text, quote):
     return {'start':a,'end':b,'quote':text[a:b], 'normalization':normalization}
 
 
+NUMBER_MISMATCH = '陈述原句的编号与对应记录不一致。'
+
+
+def gap_context(item, earlier, pool):
+    """An already quoted table can identify the scope of a missing result.
+
+    Never infer a supporting quote, repair conflicting tags, or trust a model
+    supplied context list. Only bound units can refer back to located evidence.
+    """
+    binding = item.get('answer_binding') or {}
+    if (item.get('basis') != 'not_located' or item.get('sources') != [] or item.get('quotes') != []
+            or binding.get('method') != 'answer_units' or binding.get('state') != 'bound'
+            or binding.get('ordinal') != len(earlier) + 1):
+        return []
+    prior = {q['source'] for prev in earlier
+             if prev.get('state') == 'located' and prev.get('basis') == 'direct'
+             and not prev.get('issues') and prev.get('answer_binding', {}).get('state') == 'bound'
+             for q in prev['quotes'] if q['source'] in prev['sources']}
+    refs = parse_citations(item['claim'])
+    if any(t not in prior or t not in pool or (p and str(pool[t].get('page')) != p)
+           for t, p in refs):
+        return []
+    return list(dict.fromkeys(t for t, _ in refs))
+
+
 def audit_map(answer, proposed, excerpts, *, anchor_trial=False, answer_bindings=None,
               answer_protocol='legacy_answer_v1'):
     """Missing/legacy maps are explicit unknowns, not semantic approval or refusal.
@@ -123,8 +148,9 @@ def audit_map(answer, proposed, excerpts, *, anchor_trial=False, answer_bindings
         if any(t not in used for t in tags):
             issues.append('对应来源未在草稿中引用。')
         local_tags = {t for t, _ in parse_citations(item['claim'])}
-        if local_tags and local_tags != set(tags):
-            issues.append('陈述原句的编号与对应记录不一致。')
+        mismatch = local_tags and local_tags != set(tags)
+        if mismatch and not extended:
+            issues.append(NUMBER_MISMATCH)
         if not extended:
             item['state'] = 'legacy'
             continue
@@ -184,6 +210,12 @@ def audit_map(answer, proposed, excerpts, *, anchor_trial=False, answer_bindings
                 issues.append('尚未定位的记录不能同时声称已有支持原句。')
         elif not tags or quoted != set(tags):
             issues.append('每处支持来源须绑定可定位原句。')
+        if mismatch:
+            context = gap_context(item, result['items'][:-1], pool) if not issues else []
+            if context and answer_protocol == 'answer_units_v1' and raw.get('sources') == [] and raw.get('quotes') == []:
+                item['context_sources'] = context
+            else:
+                issues.append(NUMBER_MISMATCH)
         item['state'] = 'not_located' if basis == 'not_located' else 'located'
     for item in result['items']:
         if item['issues']:

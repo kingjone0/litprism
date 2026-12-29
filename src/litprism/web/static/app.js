@@ -1752,11 +1752,11 @@ function analysisSection(label, text) {
     '主要结论': 'key_conclusions', '创新点': 'innovations', '局限': 'limitations' }[label];
   const refs = (S.paperAnalysis?.field_evidence || {})[field] || [];
   if (!text) return `<div class="source-intro">${esc(label)}：未获得可展示的核查结果，请查看待核对项与原文。</div>`;
-  return `<div style="margin-bottom:16px">
+  return linkCitations(`<div style="margin-bottom:16px">
     <div style="font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin-bottom:5px">${label}</div>
     <div class="reading-text">${esc(text)}</div>
     ${refs.length ? `<div class="source-intro">依据：${refs.map(r => '[' + esc(r) + ']').join(' ')} · 可在「证据与详情」查看原文</div>` : ''}
-  </div>`;
+  </div>`, S.paperAnalysis?._citations);
 }
 
 /* ==========================================================================
@@ -2054,6 +2054,34 @@ function unitDecisionLabel(unit) {
     ? label+' · '+trustLabel(unit.knowledge_status) : label;
 }
 
+function linkCitations(html, sources) {
+  if (!sources?.length) return html;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    if (node.parentElement?.closest('a,button,code,pre,textarea,svg,math')) continue;
+    const text = node.data, parts = [];
+    let start = 0;
+    for (const m of text.matchAll(/\[(P\d+)(?:\s+p\.(\d+))?\]/g)) {
+      const source = sources.find(s => s.tag === m[1] && (s.ref || s.chunk_id) && (!m[2] || String(s.page) === m[2]));
+      if (!source) continue;
+      const link = document.createElement('a');
+      link.href = '#evidence-'+encodeURIComponent(source.ref || source.chunk_id);
+      link.dataset.evidenceRef = source.ref || source.chunk_id;
+      link.className = 'cite-chip';
+      link.textContent = m[0];
+      link.title = [source.title, source.page && '第 '+source.page+' 页'].filter(Boolean).join(' · ');
+      parts.push(text.slice(start,m.index),link);
+      start = m.index+m[0].length;
+    }
+    if (parts.length) node.replaceWith(...parts,text.slice(start));
+  }
+  return tpl.innerHTML;
+}
+
 function renderMessage(m, fresh = false) {
   const isUser = m.role === 'user';
   const isCheckpoint = m.kind === 'compact-checkpoint';
@@ -2073,6 +2101,7 @@ function renderMessage(m, fresh = false) {
       '<span class="cite-chip">[$1$2]</span>');
   }
 
+  if (!isUser && check.passed !== false) body = linkCitations(body, m.source_links);
   const checkWarn = (!isUser && check && check.passed === false)
     ? `<div class="lui-degraded" style="margin-top:8px">
          ⚠️ 引用校验未通过${(check.issues || []).length ? '：' + esc(check.issues.join('；')) : ''}
@@ -2089,7 +2118,8 @@ function renderMessage(m, fresh = false) {
         ${isCheckpoint ? `<div class="badge accent" style="margin-bottom:6px">压缩检查点</div>` : ''}
         ${!isUser && stateLabel ? `<p class="source-intro" role="status">${esc(stateLabel)}</p>` : ''}
         ${!isUser && (m.guard_issues || []).length ? `<p class="source-intro">${m.guard_issues.map(esc).join('；')}</p>` : ''}
-        ${!isUser && (m.audit_warnings || []).length ? `<details class="source-intro"><summary>辅助来源记录提示（${m.audit_warnings.length}）</summary><p>不影响正常阅读；整理知识时可在右栏核对。</p></details>` : ''}
+        ${!isUser && (m.audit_warnings || []).length ? `<details class="source-intro"><summary>辅助来源记录提示（${m.audit_warnings.length}）</summary><p>${m.audit_warnings.map(esc).join('；')}</p></details>` : ''}
+        ${!isUser ? (m.unit_review?.gap_contexts || []).map(g => `<p class="source-intro gap-context">${g.historical_warning ? '原审核保留编号警告。' : ''}第 ${esc(g.ordinal)} 条中的 ${g.tags.map(t => '['+esc(t)+']').join(' ')} 只标明查阅范围，未找到支持该缺项的证据。</p>`).join('') : ''}
         ${!isUser && m.retrieval?.window_limited ? '<p class="source-intro">本轮仅查阅了部分材料，可缩小问题范围后继续提问。</p>' : ''}
         ${!isUser && m.reasoning ? `<details class="chat-reasoning"><summary>思考过程</summary><pre>${esc(m.reasoning)}</pre></details>` : ''}
         <div class="chat-bubble ${isUser ? 'user' : ''}">${body}</div>

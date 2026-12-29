@@ -111,6 +111,18 @@ def display_units(kb, rid):
     with kb._tx_lock:
         payload, digest, _ = snapshot(kb, rid)
         units = []
+        from .qa_claims import NUMBER_MISMATCH, gap_context
+        audit = payload.get('evidence_audit') or {}
+        items = audit.get('items', [])
+        pool = {ref['tag']: ref for ref in payload['_citations']}
+        contexts = {}
+        if audit.get('answer_protocol') == 'answer_units_v1':
+            for index, item in enumerate(items):
+                if item.get('basis') == 'not_located' and item.get('issues') in ([], [NUMBER_MISMATCH]):
+                    refs = gap_context(item, items[:index], pool)
+                    if refs:
+                        contexts[item['id']] = {'ordinal': index + 1, 'tags': refs,
+                                                'historical_warning': bool(item['issues'])}
         for unit in inventory(payload):
             state = unit_state(kb, rid, digest, unit['id'])
             previous = next((r for r in reversed(state['reviews']) if r.get('reviewed_text')), None)
@@ -118,6 +130,7 @@ def display_units(kb, rid):
                 k: state[k] for k in ('decision', 'knowledge_id', 'knowledge_status', 'knowledge_citable')
             } | {'reviewed_text': previous['reviewed_text'] if previous else None})
         return {'draft': payload['draft'], 'units': units, 'mode': review_mode(kb, rid),
+                'gap_contexts': list(contexts.values()),
                 'summary': completion(payload, units)}
 
 

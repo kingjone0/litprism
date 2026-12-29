@@ -274,3 +274,22 @@ def test_long_chat_counterexample_paraphrased_quote_keeps_review_guard():
     paraphrase = original.replace('described','stated')
     assert locate(original,paraphrase) is None
     assert locate(original,original)['quote'] == original
+
+def test_gap_table_reference_is_context_only_and_never_replaces_support():
+    from litprism.qa_answer import compile_answer
+
+    def run(tag, sources=None, first='P1'):
+        answer, records, bindings, protocol = compile_answer({'answer_units': [
+            {'text': '表中报告两组均值 ['+first+']。', 'basis': 'direct', 'subject': '均值',
+             'sources': ['P1'], 'quotes': [{'source': 'P1', 'quote': TEXT}]},
+            {'text': '在该表 ['+tag+'] 未见方差。', 'basis': 'not_located', 'subject': '方差',
+             'sources': sources or [], 'quotes': []}]})
+        return audit_map(answer, records, [{'tag': t, 'page': 4, 'text': TEXT} for t in ['P1', 'P2']],
+                         answer_bindings=bindings, answer_protocol=protocol)
+
+    ok = run('P1 p.4')
+    gap = ok['items'][1]
+    assert ok['state'] == 'recorded' and gap['state'] == 'not_located'
+    assert gap['context_sources'] == ['P1'] and gap['sources'] == gap['quotes'] == []
+    for bad in (run('P2'), run('P99'), run('P1 p.5'), run('P1', ['P1']), run('P1', first='P2')):
+        assert bad['state'] == 'invalid' and 'context_sources' not in bad['items'][1]

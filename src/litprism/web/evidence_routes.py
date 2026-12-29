@@ -6,6 +6,7 @@ import json
 from fastapi import HTTPException
 
 from ..knowledge import create_source, get_source, review_source, source_chunk
+from ..pdf_evidence import pdf_digest, render_page
 from ..whitelist import is_citable
 
 
@@ -44,6 +45,7 @@ def _evidence_detail(kb, ref):
     if row is None:
         raise HTTPException(404, '来源已不存在，不能替换为其他来源。')
     data = dict(row)
+    data['has_pdf_page'] = bool(pdf_digest(kb, data))
     data['authors'] = _parse_authors(data.get('authors'))
     data['material'] = next((m for m in kb.list_materials(data['paper_id']) if m['id'] == data.get('material_id')), None)
     return {**data, 'source_kind': 'paper', 'chunk_id': data['id'], 'trust_level': 'deleted' if data['deleted_at'] else data['verify_level'],
@@ -71,6 +73,19 @@ def register_evidence(app, kb, cfg, verifier):
     @app.get('/api/evidence/{ref}')
     def detail(ref: str):
         return evidence_detail(kb, ref)
+
+    @app.get('/api/evidence/{ref}/pdf-page')
+    def original_page(ref: str):
+        with kb._tx_lock:
+            row = kb._con.execute('SELECT paper_id, material_id, page, text FROM chunks WHERE id=?',
+                                  (ref,)).fetchone()
+            digest = pdf_digest(kb, dict(row)) if row else None
+        if not digest:
+            raise HTTPException(404, '未找到与该证据唯一对应的 PDF 原件。')
+        try:
+            return render_page(cfg, digest, row['page'], row['text'])
+        except Exception as exc:
+            raise HTTPException(422, '原件缺失、校验失败或无法读取该页。请核对下方摘录。') from exc
 
     @app.post('/api/evidence/{ref}/review')
     def review(ref: str, req: dict):

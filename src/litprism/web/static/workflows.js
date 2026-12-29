@@ -634,10 +634,11 @@ function paintComparisonReviews(result) {
   const save = $('#btnSaveComparison', box);
   save.disabled = !!demotedFields.size;
   save.title = demotedFields.size ? '生成快照包含已拒绝或撤销的陈述' : '';
-  $('#comparisonSummary', box).innerHTML = LitUI.md(demotedFields.has('summary') ? comparisonFieldText(remaining.filter(i => i.field === 'summary')) : result.data.summary || '');
+  const cited = text => linkCitations(LitUI.md(text), result.data._citations);
+  $('#comparisonSummary', box).innerHTML = cited(demotedFields.has('summary') ? comparisonFieldText(remaining.filter(i => i.field === 'summary')) : result.data.summary || '');
   $('#comparisonHighlights', box).innerHTML = ['convergence', 'divergence'].map(key => {
     const values = demotedFields.has(key) ? remaining.filter(item => item.field === key).map(item => item.text) : result.data[key] || [];
-    return values.length ? `<h3>${key === 'convergence' ? '一致点' : '分歧点'}</h3>${values.map(v => LitUI.md(v)).join('')}` : '';
+    return values.length ? `<h3>${key === 'convergence' ? '一致点' : '分歧点'}</h3>${values.map(v => cited(v)).join('')}` : '';
   }).join('');
   const evidence = demotedFields.size ? remaining.map(item => ({claim:item.text, sources:item.quotes.map(q => q.tag)})) : result.data.evidence_map || [];
   $('#comparisonEvidenceMap', box).innerHTML = (evidence.length ? '<h3>结论与证据映射</h3>' : '') + evidence.map(e => `<p>${esc(e.claim)} — ${esc((e.sources || []).join('、'))}</p>`).join('');
@@ -661,7 +662,7 @@ function paintComparisonReviews(result) {
     const field = cell.dataset.compareField;
     const claims = byField.get(field) || [];
     const value = demotedFields.has(field) ? comparisonFieldText(remaining.filter(i => i.field === field)) : cell.dataset.originalValue;
-    cell.previousElementSibling.innerHTML = value ? LitUI.md(value) : '';
+    cell.previousElementSibling.innerHTML = value ? cited(value) : '';
     cell.innerHTML = id && claims.length ? claims.map((claim, index) => {
       const state = semanticDecisionLabels[actions.get(claim.id)] || '待核对';
       return comparisonClaimLink(id, claim, claims.length === 1 ? state : `${state}（${index+1}）`);
@@ -1237,6 +1238,7 @@ async function showEvidence(ref, conceptOpener = null) {
   if (!confirmReviewLeave()) return;
   S.semanticRef = null;
   S.evidenceRef = ref;
+  S.requestedPdf = ref;
   S.evidenceConceptOpener = conceptOpener;
   S.inspectorTab = 'sources';
   $$('[data-insp]').forEach(b => b.classList.toggle('active', b.dataset.insp === 'sources'));
@@ -1286,6 +1288,16 @@ async function loadEvidenceDetail(ref) {
       ${canReview ? `<form id="evidenceReview"><label>人工审核依据<textarea class="textarea" name="note" required placeholder="核对出处、原文与适用范围后填写"></textarea></label><div class="row wrap"><button class="btn primary" name="action" value="confirm" ${d.status === 'manual_confirmed' || d.citable ? 'disabled' : ''}>${d.citable ? '已加入可信知识库' : d.trust_level === 'needs_review' ? '依据失效，需修订知识' : '确认可信并加入知识库'}</button>${d.source_kind !== 'paper' ? `<button class="btn" name="action" value="reject" ${d.trust_level === 'rejected' ? 'disabled' : ''}>拒绝</button><button class="btn" name="action" value="revoke" ${d.status !== 'manual_confirmed' ? 'disabled' : ''}>撤销可信</button>` : ''}</div><p class="task-error" role="alert"></p></form>` : ''}
       ${(d.reviews || []).length ? `<details><summary>审核历史</summary>${d.reviews.map(r => `<p>${esc(sourceTime(r.created_at))} · ${esc(({confirm: '确认加入', reject: '拒绝', revoke: '撤销'})[r.action] || r.action)}<br>${esc(r.note)}</p>`).join('')}</details>` : ''}`;
     $('#btnSourceBack').onclick = returnToSourceList;
+    const requested = S.requestedPdf === ref;
+    S.requestedPdf = null;
+    if (d.has_pdf_page) {
+      const button = document.createElement('button');
+      button.className = 'btn sm';
+      button.textContent = '查看 PDF 原页';
+      button.onclick = () => openEvidencePage(ref, d, button);
+      $('#btnSourceBack').after(button);
+      if (requested) button.click();
+    }
     if (S.evidenceConceptOpener === document.activeElement) $('#btnSourceBack').focus();
     $('#evidenceReview')?.addEventListener('submit', async e => {
       e.preventDefault();
@@ -1717,3 +1729,79 @@ async function poolAct(button, url, body, pending) {
 window.__WORKFLOWS_READY__ = true;
 (window.__PENDING_VIEWS__ || []).forEach(([view, opts]) => openView(view, opts));
 window.__PENDING_VIEWS__ = [];
+
+// Only an explicit citation click opens the page. Inspector refreshes stay passive.
+async function openEvidencePage(ref, detail, button) {
+  const current = () => button.isConnected && S.evidenceRef === ref;
+  button.disabled = true;
+  button.textContent = '正在定位原页…';
+  try {
+    const page = await api('/api/evidence/'+encodeURIComponent(ref)+'/pdf-page');
+    if (!current() || page.page !== detail.page) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'pdf-evidence';
+    dialog.setAttribute('aria-label','PDF 原页 · 第 '+page.page+' 页');
+    dialog.innerHTML = `<header><strong>第 ${esc(page.page)} 页</strong>
+      <span>${esc(detail.title || 'PDF 原件')}</span>
+      <button class="btn sm" data-minus aria-label="缩小">−</button>
+      <button class="btn sm" data-fit title="恢复适宽">适宽</button>
+      <button class="btn sm" data-plus aria-label="放大">＋</button>
+      <button class="btn sm" data-close autofocus>关闭</button></header>
+      <div class="pdf-scroll" tabindex="0"><div class="pdf-sheet"><img alt="PDF 第 ${esc(page.page)} 页"></div></div>
+      <footer><span></span><button class="btn sm" data-locate>回到证据</button>
+      <button class="btn sm" data-mark aria-pressed="true">隐藏高亮</button></footer>`;
+    const find = s => dialog.querySelector(s);
+    const sheet = find('.pdf-sheet'), pane = find('.pdf-scroll'), img = find('img');
+    img.src = 'data:image/png;base64,'+page.png;
+    await img.decode();
+    if (!current()) return;
+    for (const [x,y,w,h] of page.marks) {
+      const mark = document.createElement('i');
+      Object.assign(mark.style,{left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'});
+      sheet.append(mark);
+    }
+    find('footer span').textContent = (detail.material?.status === 'current' ? '' : '历史材料 · ') +
+      (page.kind === 'table' ? '高亮原表区域，请核对行列' :
+       page.marks.length ? '高亮引用片段，需核对具体结论' : '无法唯一定位片段，仅显示原页');
+    const locate = () => {
+      if (!page.marks.length) return;
+      const rects = Array.from(sheet.querySelectorAll('i'), el => el.getBoundingClientRect());
+      const origin = pane.getBoundingClientRect();
+      const first = rects[0];
+      const bottom = Math.max(...rects.map(r => r.bottom));
+      const center = (first.top + Math.min(bottom, first.top+pane.clientHeight*.82))/2;
+      pane.scrollTop += center-origin.top-pane.clientHeight/2;
+      pane.scrollLeft += first.left+first.width/2-origin.left-pane.clientWidth/2;
+    };
+    let zoom = 100;
+    function resize(value) {
+      zoom = Math.max(75,Math.min(300,value));
+      sheet.style.width = zoom+'%';
+      find('[data-fit]').textContent = zoom === 100 ? '适宽' : zoom+'%';
+      find('[data-minus]').disabled = zoom === 75;
+      find('[data-plus]').disabled = zoom === 300;
+      locate();
+    }
+    find('[data-minus]').onclick = () => resize(zoom-25);
+    find('[data-plus]').onclick = () => resize(zoom+25);
+    find('[data-fit]').onclick = () => resize(100);
+    find('[data-close]').onclick = () => dialog.close();
+    find('[data-locate]').onclick = locate;
+    const toggle = find('[data-mark]');
+    toggle.hidden = find('[data-locate]').hidden = !page.marks.length;
+    toggle.onclick = () => {
+      const hidden = sheet.classList.toggle('unmarked');
+      toggle.textContent = hidden ? '显示高亮' : '隐藏高亮';
+      toggle.setAttribute('aria-pressed',String(!hidden));
+    };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    resize(100);
+  } catch (err) {
+    if (current()) toast('原页不可用，已保留摘录。'+err.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = '查看 PDF 原页';
+  }
+}

@@ -204,3 +204,39 @@ def test_v17_migration_is_idempotent(tmp_path):
                         ('att1', 'p1', 'mat1', sha, 2, 'a.txt', '.txt', 'upload', '2026-01-01'))
     finally:
         con.close()
+
+def test_pdf_evidence_is_bound_to_historical_material_and_verified_bytes(env, uploaded):
+    import base64
+    cfg = env[0]
+    pid, aid, content, kb, client = uploaded
+    digest = get(kb, pid, aid)['sha256']
+    chunk = kb._con.execute('SELECT id FROM chunks WHERE paper_id=? AND page=1', (pid,)).fetchone()[0]
+    kb.add_chunks(pid, [{'text': 'replacement without an original', 'page': 1}])
+    url = '/api/evidence/'+chunk
+    assert client.get(url).json()['has_pdf_page']
+    result = client.get(url+'/pdf-page').json()
+    assert result['page'] == 1 and base64.b64decode(result['png']).startswith(b'\x89PNG')
+    assert result['marks'] and all(0 <= v <= 1 for mark in result['marks'] for v in mark)
+    new = kb._con.execute('SELECT id FROM chunks WHERE paper_id=? AND id<>? AND text LIKE ?',
+                          (pid, chunk, 'replacement%')).fetchone()[0]
+    assert client.get('/api/evidence/'+new+'/pdf-page').status_code == 404
+    path = blob_path(cfg, digest)
+    path.write_bytes(content+b'changed')
+    assert client.get(url+'/pdf-page').status_code == 422
+    path.unlink()
+    assert client.get(url+'/pdf-page').status_code == 422
+
+
+def test_pdf_evidence_rotation_and_ambiguous_excerpt():
+    import pymupdf
+    from litprism.pdf_evidence import _boxes
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 100), 'Unique text and repeated')
+        page.insert_text((60, 130), 'repeated')
+        page.set_rotation(90)
+        assert _boxes(page, 'repeated') == ('page', [])
+        assert _boxes(page, 'missing') == ('page', [])
+        kind, boxes = _boxes(page, 'Unique text')
+        assert kind == 'excerpt' and len(boxes) == 1
+        assert page.rect.contains(boxes[0] * page.rotation_matrix)
