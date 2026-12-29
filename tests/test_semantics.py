@@ -717,18 +717,51 @@ def test_packed_cross_review_keeps_whole_fields_and_isolates_conclusions():
     assert separate['calls'] == 3
 
 
-def test_source_score_review_without_generated_facts():
+@pytest.mark.parametrize('packed', [False, True])
+def test_source_score_review_without_generated_facts(packed):
     def claim(cid, number, variant='', task='audio transcription', pid='study', chunk=None):
         excerpt = f'On the {task} benchmark, our {variant}model achieves a WER score of {number}.'
         return dict(units()[0], id=cid, text=f'报告 WER {number}。', status='machine_supported',
                     quotes=[dict(paper_id=pid, chunk_id=chunk or cid, quote=excerpt)], facts=[])
 
     a, b = claim('a', '8.2'), claim('b', '8.5', 'large ')
-    diff, coverage = reconcile([a, b], capacity_cfg(), Reviewer(), pack_fields=True)
+    assert not reconcile(copy.deepcopy([a, b]), capacity_cfg(), Reviewer(), comparison=True)[0]
+    diff, coverage = reconcile([a, b], capacity_cfg(), Reviewer(), pack_fields=packed)
     assert coverage['complete'] and len(diff) == 1 and diff[0]['method'] == 'source_score'
     assert a['status'] == b['status'] == 'needs_review'
     for second in [claim('b', '8.20'), claim('b', '8.5', pid='other'),
                    claim('b', '8.5', task='spoken digits'), claim('b', '8.5', chunk='a'),
                    claim('b', '8.5', 'small '), dict(claim('b', '8.5'), text='报告 WER 18.5。')]:
         first = claim('a', '8.2', 'large ')
-        assert not reconcile([first, second], capacity_cfg(), Reviewer(), pack_fields=True)[0]
+        assert not reconcile([first, second], capacity_cfg(), Reviewer(), pack_fields=packed)[0]
+
+
+def test_cross_review_pack_preserves_pairs_and_detected_conflict():
+    """Identical field-local checks for both plans, including an empty model verdict."""
+    from itertools import combinations
+
+    claims = []
+    for field, size in [('research_question', 3), ('limitations', 5), ('innovations', 8),
+                        ('key_conclusions', 4), ('methodology', 25)]:
+        for n in range(size):
+            claims.append(dict(units()[0], id=f'{field}-{n}', field=field, batch=1+n%2,
+                               status='machine_supported', facts=[]))
+    for n, value in enumerate(['7.8', '8.3']):
+        claims[n].update(text=f'报告 WER {value}。', quotes=[{
+            'paper_id': 'study', 'chunk_id': f'chunk-{n}',
+            'quote': f'On the voice recognition task, our model achieved a WER score of {value}.'}])
+    fields = {u['id']: u['field'] for u in claims}
+    expected = {(a, b) for a, b in combinations(fields, 2) if fields[a] == fields[b]}
+    for packed, calls in [(True, 3), (False, 5)]:
+        reviewer = Reviewer()
+        inputs = copy.deepcopy(claims)
+        diffs, coverage = reconcile(inputs, capacity_cfg(), reviewer, pack_fields=packed)
+        assert coverage['complete'] and coverage['calls'] == calls
+        assert coverage['fields_done'] == sorted(set(fields.values()))
+        assert [d['claim_ids'] for d in diffs] == [['research_question-0', 'research_question-1']]
+        assert [u['id'] for u in inputs if u['status'] == 'needs_review'] == diffs[0]['claim_ids']
+        visited = []
+        for _, payload in reviewer.calls:
+            ids = [q['id'] for q in payload['claims']]
+            visited.extend((a, b) for a, b in combinations(ids, 2) if fields[a] == fields[b])
+        assert set(visited) == expected and len(visited) == len(expected)

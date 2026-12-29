@@ -586,7 +586,7 @@ def _quoted_scores(units):
                     yield [cid, other], f'原文在 {task} 上报告了不同的 {metric} 分数。请核对模型版本及实验条件。'
 
 
-def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
+def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False, comparison=False):
     """Keep deterministic value differences and bounded all-pairs machine checks.
 
     Every tile pair is considered, including distant first/last batches. If a
@@ -609,7 +609,8 @@ def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
     for facts in groups.values():
         if len({_value(f['value'])+'|'+norm(f['unit']) for f in facts}) > 1:
             add([f['claim_id'] for f in facts], '同一原词对象/指标/条件出现不同数值或单位；缺失条件不等于条件一致，请核对来源。', 'value_index')
-    if pack_fields:
+    # A single-paper evidence check must not depend on how requests are packed.
+    if not comparison:
         for ids, reason in _quoted_scores(units):
             add(ids, reason, 'source_score')
     # Tiles consume at most half the window so every tile pair fits. No truncation.
@@ -670,13 +671,18 @@ def reconcile(units, cfg, llm, *, tracker=None, pack_fields=False):
     # Combine only entire small fields fitting a single tile. Never fragment a
     # field to fill spare capacity or share a failure with key conclusions.
     packs = []
+    open_pack = None
     for field, group in ordered:
-        if pack_fields and capacity and packs and field != 'key_conclusions' and len(group) > 1:
-            fields, prev = packs[-1]
-            if ('key_conclusions' not in fields and len(prev) > 1 and len(prev)+len(group) <= 24
+        # Protected fields retain their own slot without closing a smaller pack.
+        eligible = pack_fields and capacity and field != 'key_conclusions' and 1 < len(group) < 24
+        if eligible and open_pack is not None:
+            fields, prev = packs[open_pack]
+            if (len(prev)+len(group) <= 24
                     and _cost(cfg, message(prev+group))-overhead <= limit):
-                packs[-1] = (fields+[field], prev+group)
+                packs[open_pack] = (fields+[field], prev+group)
                 continue
+        if eligible:
+            open_pack = len(packs)
         packs.append(([field], group))
     for pack_index, (fields, group) in enumerate(packs, 1):
         before = len(skipped)
@@ -803,7 +809,8 @@ def _run_review(fields_by_batch, excerpts, cfg, llm, tracker, *, comparison=Fals
     else:
         differences, coverage = reconcile([u for u in units if not u.get('performance_scope_warning')
                                           and not (u.get('absence_claim') and not u['candidate_tags'])],
-                                          cfg, llm, tracker=tracker, pack_fields=not comparison)
+                                          cfg, llm, tracker=tracker, pack_fields=not comparison,
+                                          comparison=comparison)
     scope_claims = [u['id'] for u in units if u.get('performance_scope_warning')]
     if scope_claims:
         coverage['scope_warning_claim_ids'] = scope_claims

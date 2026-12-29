@@ -75,7 +75,8 @@ def test_resume_after_database_reopen(env):
 
 @pytest.mark.parametrize('version', ['analysis-journal-v3-terms', 'analysis-journal-v4-term-anchors',
                                      'analysis-journal-v5-reading-counterevidence',
-                                     'analysis-journal-v6-reading-continuations'])
+                                     'analysis-journal-v6-reading-continuations',
+                                     'analysis-journal-v9-source-score-check'])
 def test_previous_pipeline_cannot_resume_under_new_pipeline(env, monkeypatch, version):
     from litprism import analysis_runs
 
