@@ -283,6 +283,8 @@ class AnalysisRuns(RunJournal):
 class JournalClient:
     def __init__(self, store, rid, client, limits, retry_failed):
         self.store, self.rid, self.client = store, rid, client
+        from .llm import bind_provider_session
+        bind_provider_session(client, rid)
         # This client belongs to this task. Every physical send needs a journal
         # entry; automatic transport retries/fallbacks cannot bypass the budget.
         self.client.durable_single_attempt = True

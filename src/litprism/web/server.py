@@ -630,6 +630,8 @@ def create_app(cfg: Config, *, kb: KnowledgeBase | None = None) -> FastAPI:
 
         from ..scope import chat_paper_scope, chat_strict
         chat_llm = execution['client'] if execution else task_llm()
+        from ..llm import bind_provider_session
+        bind_provider_session(chat_llm.client if execution else chat_llm, conv['id'])
         chat_cfg = getattr(chat_llm, 'runtime_config', cfg)
         with kb.tx():
             # The first message and scope capture serialize with scope edits.

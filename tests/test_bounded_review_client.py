@@ -87,3 +87,24 @@ def test_cross_budget_uses_configured_reserve_without_silently_increasing_cap(mo
     monkeypatch.setattr('litprism.llm.requests.post',post)
     OpenAICompatClient(LLMConfig(max_tokens=configured)).chat_json([],task='semantic_cross_review')
     assert calls[0]['json']['max_tokens']==expected
+
+
+@pytest.mark.parametrize('client_type', [OpenAICompatClient, AnthropicClient])
+def test_gateway_session_stays_with_conversation_only(monkeypatch, client_type):
+    from litprism.llm import bind_provider_session
+    seen = []
+
+    def post(*args, **kwargs):
+        seen.append(kwargs['headers'].get('CommandCode-Session-Id'))
+        raise TimeoutError('fixture')
+
+    monkeypatch.setattr('litprism.llm.requests.post', post)
+    endpoint = 'https://api.commandcode.ai/provider/v1'
+    for url, identity in [(endpoint, 'conv_a'), (endpoint+'/', 'conv_a'), (endpoint, 'conv_b'),
+                          ('https://example.org/provider/v1', 'conv_a')]:
+        client = client_type(LLMConfig(provider='custom', base_url=url))
+        bind_provider_session(client, identity)
+        with pytest.raises(LLMError):
+            client.chat_json([{'role':'user','content':'test'}], task='semantic_review')
+    assert seen[0] and seen[0] == seen[1] != seen[2] and seen[3] is None
+    assert 'conv_a' not in seen[0]

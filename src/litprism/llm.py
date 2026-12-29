@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +26,18 @@ except ImportError:  # pragma: no cover
 
 from .config import Config, LLMConfig
 from .tasks import TaskCancelled, checkpoint
+
+
+def bind_provider_session(client, identity: str):
+    """One opaque ID per conversation or resumable analysis, across restarts."""
+    if isinstance(client, (OpenAICompatClient, AnthropicClient)):
+        client.session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'litprism/session/'+identity))
+
+
+def _session_headers(client):
+    if client.base_url != 'https://api.commandcode.ai/provider/v1':
+        return {}
+    return {'CommandCode-Session-Id': client.session_id}
 from .textutil import truncate
 
 
@@ -177,6 +190,7 @@ class OpenAICompatClient:
             raise LLMError("缺少 requests 依赖：python -m pip install requests")
         self.cfg = cfg
         self.base_url = cfg.effective_base_url
+        self.session_id = str(uuid.uuid4())
         self.model = cfg.effective_model
         self.name = f"{cfg.provider}:{self.model}"
 
@@ -211,7 +225,7 @@ class OpenAICompatClient:
                                       'temperature': payload['temperature'], 'timeout': request_timeout}
         self.last_request_settings.update({k: v for k, v in allocation.items() if k != 'max_tokens'})
 
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **_session_headers(self)}
         if self.cfg.api_key:
             headers["Authorization"] = f"Bearer {self.cfg.api_key}"
 
@@ -567,6 +581,7 @@ class AnthropicClient:
             raise LLMError("缺少 requests 依赖：python -m pip install requests")
         self.cfg = cfg
         self.base_url = cfg.base_url.rstrip("/")
+        self.session_id = str(uuid.uuid4())
         self.model = cfg.model
         self.name = f"anthropic:{self.model}"
 
@@ -616,6 +631,7 @@ class AnthropicClient:
             "Content-Type": "application/json",
             "x-api-key": self.cfg.api_key or "",
             "anthropic-version": "2023-06-01",
+            **_session_headers(self),
         }
 
         last_err: Exception | None = None
